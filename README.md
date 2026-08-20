@@ -75,6 +75,34 @@ Observed run state used for transition notifications is stored below:
 ~/.local/state/omarchy/github-actions/
 ```
 
+## Experimental Go backend
+
+The plugin currently uses `backend.py` by default. A standard-library-only Go
+implementation with the same command and JSON contract is included for local
+evaluation without removing or replacing the Python backend.
+
+Build and test it with:
+
+```sh
+go test ./...
+mkdir -p bin
+go build -trimpath -o bin/github-actions-backend .
+```
+
+It reads the same configuration and supports the same commands:
+
+```sh
+./bin/github-actions-backend config
+./bin/github-actions-backend options
+./bin/github-actions-backend status
+./bin/github-actions-backend set-root ~/Code
+./bin/github-actions-backend set-selections '["owner/repository"]'
+```
+
+The local `bin/` directory is intentionally ignored by Git. Publishing the Go
+backend as the default would require architecture-specific release binaries or
+a documented local build step.
+
 ## Remove
 
 ```sh
