@@ -1,0 +1,22 @@
+{
+  "schemaVersion": 1,
+  "id": "io.github.cbullard.github-actions",
+  "name": "GitHub Actions",
+  "version": "1.0.0",
+  "author": "Craig Bullard",
+  "license": "MIT",
+  "description": "Watch GitHub Actions runs from the Omarchy bar.",
+  "kinds": [
+    "bar-widget"
+  ],
+  "entryPoints": {
+    "barWidget": "BarWidget.qml"
+  },
+  "barWidget": {
+    "displayName": "GitHub Actions",
+    "description": "Monitor workflow runs for selected GitHub repositories.",
+    "category": "Development",
+    "allowMultiple": false,
+    "defaultSection": "right"
+  }
+}
