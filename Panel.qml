@@ -13,7 +13,7 @@ Panel {
   property var anchorItem: null
   property var hostWidget: null
 
-  readonly property string backend: localPath(Qt.resolvedUrl("backend.py"))
+  readonly property string backend: localPath(Qt.resolvedUrl("backend-go"))
   property string overallState: "idle"
   property string presentationState: "idle"
   property string lastFingerprint: ""
@@ -32,7 +32,7 @@ Panel {
   readonly property color stateColor: presentationState === "failure" ? urgent
     : presentationState === "success" ? successColor
     : presentationState === "running" ? runningColor
-    : Qt.darker(foreground, 1.6)
+    : foreground
   readonly property string stateIcon: "󰊤"
 
   function open() {
@@ -102,7 +102,7 @@ Panel {
   function saveRoot(path) {
     var clean = String(path || "").trim()
     projectRoot = clean
-    rootProcess.command = ["python3", backend, "set-root", clean]
+    rootProcess.command = [backend, "set-root", clean]
     rootProcess.running = true
   }
 
@@ -112,7 +112,7 @@ Panel {
 
   function saveSelections(values) {
     selectedRepos = values
-    selectionProcess.command = ["python3", backend, "set-selections", JSON.stringify(values)]
+    selectionProcess.command = [backend, "set-selections", JSON.stringify(values)]
     selectionProcess.running = true
   }
 
@@ -125,6 +125,15 @@ Panel {
     if (state === "timed_out") return "Timed out"
     if (state === "error") return "Unavailable"
     return "Failed"
+  }
+
+  function statusLabel(run) {
+    var label = stateLabel(run.state)
+    if (run.status !== "completed" || !run.updatedAt) return label
+
+    var completedAt = new Date(run.updatedAt)
+    if (isNaN(completedAt.getTime())) return label
+    return label + " at " + Qt.formatTime(completedAt, "h:mm AP")
   }
 
   function runColor(state) {
@@ -157,7 +166,7 @@ Panel {
 
   Process {
     id: configProcess
-    command: ["python3", root.backend, "config"]
+    command: [root.backend, "config"]
     stdout: StdioCollector {
       id: configOutput
       waitForEnd: true
@@ -177,7 +186,7 @@ Panel {
 
   Process {
     id: statusProcess
-    command: ["python3", root.backend, "status"]
+    command: [root.backend, "status"]
     stdout: StdioCollector {
       id: statusOutput
       waitForEnd: true
@@ -338,7 +347,7 @@ Panel {
               leftAlign: true
               bordered: true
               foreground: root.runColor(modelData.state)
-              text: modelData.repo + "  ·  " + root.stateLabel(modelData.state)
+              text: modelData.repo + "  ·  " + root.statusLabel(modelData)
                 + (modelData.branch ? "  ·  " + modelData.branch : "")
               tooltipText: modelData.workflow || ""
               onClicked: if (modelData.url) Qt.openUrlExternally(modelData.url)
@@ -384,7 +393,7 @@ Panel {
             width: parent.width
             label: "REPOSITORIES"
             values: root.selectedRepos
-            optionsCommand: ["python3", root.backend, "options"]
+            optionsCommand: [root.backend, "options"]
             placeholderText: "Search GitHub repositories…"
             noSelectionText: "Choose repositories"
             emptyText: "No GitHub repositories found"

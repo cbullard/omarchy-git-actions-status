@@ -57,12 +57,12 @@ BarWidget {
     id: button
     anchors.fill: parent
     bar: root.bar
-    text: "󰊤"
+    text: "\uf841"
     foreground: panelLoader.item
       ? panelLoader.item.stateColor
-      : (root.bar ? Qt.darker(root.bar.barForeground, 1.6) : Qt.darker(Color.foreground, 1.6))
+      : (root.bar ? root.bar.barForeground : Color.foreground)
     slotSize: Style.bar.statusSlot
-    fontSize: Style.font.body
+    fontSize: Style.font.icon
     tooltipText: panelLoader.item
       ? "GitHub Actions: " + panelLoader.item.stateLabel(panelLoader.item.overallState)
       : "GitHub Actions"

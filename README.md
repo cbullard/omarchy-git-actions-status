@@ -21,7 +21,6 @@ workflow runs directly on GitHub.
 - Omarchy Quattro
 - `gh`, authenticated with access to the repositories being monitored
 - `git`
-- Python 3.11 or newer
 - `notify-send` for completion notifications (optional)
 
 Authenticate GitHub CLI before using the widget:
@@ -60,7 +59,8 @@ seconds while a run is active and every two minutes otherwise.
 ## Data and security
 
 Omarchy plugins run unsandboxed with the current user's permissions. This
-plugin executes `gh`, `git`, Python, and optionally `notify-send`. It does not
+plugin executes its bundled Go backend, `gh`, `git`, and optionally
+`notify-send`. It does not
 store a GitHub token; authentication remains managed by GitHub CLI.
 
 Configuration is stored at:
@@ -75,33 +75,31 @@ Observed run state used for transition notifications is stored below:
 ~/.local/state/omarchy/github-actions/
 ```
 
-## Experimental Go backend
+## Go backend
 
-The plugin currently uses `backend.py` by default. A standard-library-only Go
-implementation with the same command and JSON contract is included for local
-evaluation without removing or replacing the Python backend.
+The plugin uses a standard-library-only Go backend. Build it before installing
+or testing directly from a source checkout:
 
 Build and test it with:
 
 ```sh
 go test ./...
-mkdir -p bin
-go build -trimpath -o bin/github-actions-backend .
+go build -trimpath -ldflags="-s -w" -o backend-go .
 ```
 
 It reads the same configuration and supports the same commands:
 
 ```sh
-./bin/github-actions-backend config
-./bin/github-actions-backend options
-./bin/github-actions-backend status
-./bin/github-actions-backend set-root ~/Code
-./bin/github-actions-backend set-selections '["owner/repository"]'
+./backend-go config
+./backend-go options
+./backend-go status
+./backend-go set-root ~/Code
+./backend-go set-selections '["owner/repository"]'
 ```
 
-The local `bin/` directory is intentionally ignored by Git. Publishing the Go
-backend as the default would require architecture-specific release binaries or
-a documented local build step.
+The local `backend-go` binary is intentionally ignored by Git. Published
+releases should include architecture-specific Linux binaries for the platforms
+they support.
 
 ## Remove
 
