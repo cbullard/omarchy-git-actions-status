@@ -21,7 +21,6 @@ workflow runs directly on GitHub.
 - Omarchy Quattro
 - `gh`, authenticated with access to the repositories being monitored
 - `git`
-- `notify-send` for completion notifications (optional)
 
 Authenticate GitHub CLI before using the widget:
 
@@ -56,11 +55,28 @@ repositories show their latest run. Click a run to open it on GitHub.
 Right-click the bar icon to refresh immediately. The plugin polls every 15
 seconds while a run is active and every two minutes otherwise.
 
+### Monitoring modes
+
+The Setup tab offers three monitoring modes:
+
+- **On push only** starts a short five-second polling burst after a push from
+  this computer and stops when the new run completes or the detection timeout
+  expires.
+- **Scheduled polling only** checks GitHub at the selected background interval.
+- **On push + scheduled polling** combines fast local push detection with a
+  fallback for runs started by collaborators, schedules, or GitHub's website.
+
+Background and active-run polling intervals and the push detection timeout are
+configurable. Push detection uses a managed `pre-push` hook in each selected
+local repository. The plugin never replaces an existing hook; any conflict is
+reported in Setup. Disabling push monitoring removes only hooks marked as
+managed by this plugin.
+
 ## Data and security
 
 Omarchy plugins run unsandboxed with the current user's permissions. This
-plugin executes its bundled Go backend, `gh`, `git`, and optionally
-`notify-send`. It does not
+plugin executes its bundled Go backend, `gh`, `git`, and Omarchy's native
+notification command. It does not
 store a GitHub token; authentication remains managed by GitHub CLI.
 
 Configuration is stored at:
@@ -77,14 +93,16 @@ Observed run state used for transition notifications is stored below:
 
 ## Go backend
 
-The plugin uses a standard-library-only Go backend. Build it before installing
-or testing directly from a source checkout:
+The plugin includes a statically linked Linux x86-64 Go backend, so installing
+the plugin does not require a Go toolchain. Its complete source is included in
+`backend_go.go` and uses only the Go standard library.
 
-Build and test it with:
+To reproduce the bundled executable:
 
 ```sh
 go test ./...
-go build -trimpath -ldflags="-s -w" -o backend-go .
+CGO_ENABLED=0 GOOS=linux GOARCH=amd64 \
+  go build -trimpath -ldflags="-s -w -buildid=" -o backend-go .
 ```
 
 It reads the same configuration and supports the same commands:
@@ -97,17 +115,19 @@ It reads the same configuration and supports the same commands:
 ./backend-go set-selections '["owner/repository"]'
 ```
 
-The local `backend-go` binary is intentionally ignored by Git. Published
-releases should include architecture-specific Linux binaries for the platforms
-they support.
+The bundled executable currently supports Linux x86-64, the architecture
+supported by Omarchy.
 
 ## Remove
 
 ```sh
+~/.config/omarchy/plugins/io.github.cbullard.github-actions/backend-go uninstall
 omarchy plugin remove io.github.cbullard.github-actions
 ```
 
-Removing the plugin does not delete its configuration or state files.
+The first command removes only `pre-push` hooks managed by this plugin. Existing
+hooks are never altered. Removing the plugin does not delete its configuration
+or state files, so settings are retained if it is installed again.
 
 ## Trademark
 

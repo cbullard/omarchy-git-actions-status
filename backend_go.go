@@ -12,15 +12,36 @@ import (
 	"path/filepath"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
 )
 
 type Config struct {
-	Roots      []string          `json:"roots"`
-	Selected   []string          `json:"selected"`
-	LocalRepos map[string]string `json:"localRepos"`
+	Roots                 []string          `json:"roots"`
+	Selected              []string          `json:"selected"`
+	LocalRepos            map[string]string `json:"localRepos"`
+	MonitoringMode        string            `json:"monitoringMode"`
+	PollingInterval       int               `json:"pollingInterval"`
+	ActivePollingInterval int               `json:"activePollingInterval"`
+	PushDetectionTimeout  int               `json:"pushDetectionTimeout"`
+}
+
+type HookStatus struct {
+	Installed []string `json:"installed"`
+	Conflicts []string `json:"conflicts"`
+}
+
+type ConfigOutput struct {
+	Config
+	TriggerPath string     `json:"triggerPath"`
+	Hooks       HookStatus `json:"hooks"`
+}
+
+type PushTrigger struct {
+	Repo      string `json:"repo"`
+	Timestamp int64  `json:"timestamp"`
 }
 
 type RepoOption struct {
@@ -100,8 +121,40 @@ func seenPath() string {
 	return filepath.Join(xdgPath("XDG_STATE_HOME", filepath.Join(".local", "state")), "omarchy", "github-actions", "seen.json")
 }
 
+func triggerPath() string {
+	return filepath.Join(xdgPath("XDG_STATE_HOME", filepath.Join(".local", "state")), "omarchy", "github-actions", "push-trigger.json")
+}
+
 func defaultConfig() Config {
-	return Config{Roots: []string{}, Selected: []string{}, LocalRepos: map[string]string{}}
+	return Config{
+		Roots: []string{}, Selected: []string{}, LocalRepos: map[string]string{},
+		MonitoringMode: "hybrid", PollingInterval: 120,
+		ActivePollingInterval: 15, PushDetectionTimeout: 90,
+	}
+}
+
+func normalizeConfig(value *Config) {
+	if value.Roots == nil {
+		value.Roots = []string{}
+	}
+	if value.Selected == nil {
+		value.Selected = []string{}
+	}
+	if value.LocalRepos == nil {
+		value.LocalRepos = map[string]string{}
+	}
+	if value.MonitoringMode != "push" && value.MonitoringMode != "interval" && value.MonitoringMode != "hybrid" {
+		value.MonitoringMode = "hybrid"
+	}
+	if value.PollingInterval < 30 {
+		value.PollingInterval = 120
+	}
+	if value.ActivePollingInterval < 5 {
+		value.ActivePollingInterval = 15
+	}
+	if value.PushDetectionTimeout < 30 {
+		value.PushDetectionTimeout = 90
+	}
 }
 
 func loadJSON(path string, target any) error {
@@ -117,15 +170,7 @@ func loadConfig() Config {
 	if err := loadJSON(configPath(), &value); err != nil {
 		return value
 	}
-	if value.Roots == nil {
-		value.Roots = []string{}
-	}
-	if value.Selected == nil {
-		value.Selected = []string{}
-	}
-	if value.LocalRepos == nil {
-		value.LocalRepos = map[string]string{}
-	}
+	normalizeConfig(&value)
 	return value
 }
 
@@ -291,6 +336,9 @@ func repositoryOptions() ([]RepoOption, error) {
 	if err := saveJSON(configPath(), current); err != nil {
 		return nil, err
 	}
+	if _, err := syncHooks(current); err != nil {
+		return nil, err
+	}
 
 	remote, err := accessibleRepositories()
 	if err != nil {
@@ -413,6 +461,145 @@ func aggregateState(runs []WorkflowRun) string {
 	return "idle"
 }
 
+func shellQuote(value string) string {
+	return "'" + strings.ReplaceAll(value, "'", "'\"'\"'") + "'"
+}
+
+const managedHookMarker = "# omarchy-ci-monitor-managed"
+
+func pushMonitoringEnabled(current Config) bool {
+	return current.MonitoringMode == "push" || current.MonitoringMode == "hybrid"
+}
+
+func prePushHookPath(repositoryPath string) string {
+	stdout, _, err := runCommand(4*time.Second, "git", "-C", repositoryPath, "rev-parse", "--git-path", "hooks/pre-push")
+	if err != nil {
+		return ""
+	}
+	path := strings.TrimSpace(stdout)
+	if path == "" {
+		return ""
+	}
+	if !filepath.IsAbs(path) {
+		path = filepath.Join(repositoryPath, path)
+	}
+	return filepath.Clean(path)
+}
+
+func managedHookContent(backendPath, repository string) string {
+	return "#!/bin/sh\n" + managedHookMarker + "\n" +
+		shellQuote(backendPath) + " trigger " + shellQuote(repository) + "\n"
+}
+
+func inspectHooks(current Config) HookStatus {
+	result := HookStatus{Installed: []string{}, Conflicts: []string{}}
+	selected := map[string]bool{}
+	for _, repository := range current.Selected {
+		selected[repository] = true
+	}
+	for repository, repositoryPath := range current.LocalRepos {
+		if !selected[repository] {
+			continue
+		}
+		hookPath := prePushHookPath(repositoryPath)
+		if hookPath == "" {
+			continue
+		}
+		data, err := os.ReadFile(hookPath)
+		if err != nil {
+			continue
+		}
+		if strings.Contains(string(data), managedHookMarker) {
+			result.Installed = append(result.Installed, repository)
+		} else {
+			result.Conflicts = append(result.Conflicts, repository)
+		}
+	}
+	sort.Strings(result.Installed)
+	sort.Strings(result.Conflicts)
+	return result
+}
+
+func syncHooks(current Config) (HookStatus, error) {
+	backendPath, err := os.Executable()
+	if err != nil {
+		return HookStatus{}, err
+	}
+	backendPath, _ = filepath.Abs(backendPath)
+	selected := map[string]bool{}
+	for _, repository := range current.Selected {
+		selected[repository] = true
+	}
+	for repository, repositoryPath := range current.LocalRepos {
+		hookPath := prePushHookPath(repositoryPath)
+		if hookPath == "" {
+			continue
+		}
+		data, readErr := os.ReadFile(hookPath)
+		managed := readErr == nil && strings.Contains(string(data), managedHookMarker)
+		wanted := pushMonitoringEnabled(current) && selected[repository]
+		if !wanted {
+			if managed {
+				if err := os.Remove(hookPath); err != nil && !errors.Is(err, os.ErrNotExist) {
+					return HookStatus{}, err
+				}
+			}
+			continue
+		}
+		if readErr == nil && !managed {
+			continue
+		}
+		if readErr != nil && !errors.Is(readErr, os.ErrNotExist) {
+			return HookStatus{}, readErr
+		}
+		if err := os.MkdirAll(filepath.Dir(hookPath), 0o755); err != nil {
+			return HookStatus{}, err
+		}
+		if err := os.WriteFile(hookPath, []byte(managedHookContent(backendPath, repository)), 0o755); err != nil {
+			return HookStatus{}, err
+		}
+	}
+	return inspectHooks(current), nil
+}
+
+func writePushTrigger(repository string) error {
+	if strings.TrimSpace(repository) == "" {
+		return errors.New("repository is required")
+	}
+	return saveJSON(triggerPath(), PushTrigger{Repo: repository, Timestamp: time.Now().UnixMilli()})
+}
+
+func ensurePushTriggerFile() {
+	if _, err := os.Stat(triggerPath()); errors.Is(err, os.ErrNotExist) {
+		_ = saveJSON(triggerPath(), PushTrigger{Timestamp: 0})
+	}
+}
+
+func configOutput(current Config) ConfigOutput {
+	ensurePushTriggerFile()
+	return ConfigOutput{Config: current, TriggerPath: triggerPath(), Hooks: inspectHooks(current)}
+}
+
+func completionNotificationArgs(item WorkflowRun) []string {
+	urgency := "critical"
+	title := "GitHub Actions failed"
+	if item.State == "success" {
+		urgency = "normal"
+		title = "GitHub Actions passed"
+	}
+
+	arguments := []string{
+		"notification", "send",
+		"--app-name", "GitHub Actions",
+		"--glyph", "\uf841",
+		"--urgency", urgency,
+	}
+	if item.URL != "" {
+		arguments = append(arguments, "--exec", "xdg-open "+shellQuote(item.URL))
+	}
+	return append(arguments, title, fmt.Sprintf("%s · %s", item.Repo, item.Workflow))
+}
+
 func sendCompletionNotifications(runs []WorkflowRun) {
 	previous := map[string]SeenRun{}
 	_ = loadJSON(seenPath(), &previous)
@@ -427,17 +614,7 @@ func sendCompletionNotifications(runs []WorkflowRun) {
 		if old.ID != id || old.State != "running" || item.State == "running" {
 			continue
 		}
-		success := item.State == "success"
-		urgency := "critical"
-		title := "GitHub Actions failed"
-		if success {
-			urgency = "normal"
-			title = "GitHub Actions passed"
-		}
-		command := exec.Command(
-			"notify-send", "-a", "GitHub Actions", "-u", urgency,
-			title, fmt.Sprintf("%s · %s", item.Repo, item.Workflow),
-		)
+		command := exec.Command("omarchy", completionNotificationArgs(item)...)
 		command.Stdout = nil
 		command.Stderr = nil
 		_ = command.Start()
@@ -505,6 +682,17 @@ func printJSON(value any) error {
 	return encoder.Encode(value)
 }
 
+func positiveSetting(arguments []string, index, fallback int) int {
+	if len(arguments) <= index {
+		return fallback
+	}
+	value, err := strconv.Atoi(arguments[index])
+	if err != nil || value <= 0 {
+		return fallback
+	}
+	return value
+}
+
 func execute(arguments []string) error {
 	command := "status"
 	if len(arguments) > 0 {
@@ -513,7 +701,7 @@ func execute(arguments []string) error {
 	current := loadConfig()
 	switch command {
 	case "config":
-		return printJSON(current)
+		return printJSON(configOutput(current))
 	case "options":
 		options, err := repositoryOptions()
 		if err != nil {
@@ -521,6 +709,11 @@ func execute(arguments []string) error {
 		}
 		return printJSON(options)
 	case "set-root":
+		cleanup := current
+		cleanup.MonitoringMode = "interval"
+		if _, err := syncHooks(cleanup); err != nil {
+			return err
+		}
 		root := ""
 		if len(arguments) > 1 && arguments[1] != "" {
 			root = expandPath(arguments[1])
@@ -538,7 +731,46 @@ func execute(arguments []string) error {
 			}
 		}
 		current.Selected = uniqueSorted(values)
-		return saveJSON(configPath(), current)
+		if err := saveJSON(configPath(), current); err != nil {
+			return err
+		}
+		_, err := syncHooks(current)
+		return err
+	case "set-monitoring":
+		if len(arguments) > 1 {
+			current.MonitoringMode = arguments[1]
+		}
+		current.PollingInterval = positiveSetting(arguments, 2, current.PollingInterval)
+		current.ActivePollingInterval = positiveSetting(arguments, 3, current.ActivePollingInterval)
+		current.PushDetectionTimeout = positiveSetting(arguments, 4, current.PushDetectionTimeout)
+		normalizeConfig(&current)
+		if err := saveJSON(configPath(), current); err != nil {
+			return err
+		}
+		_, err := syncHooks(current)
+		if err != nil {
+			return err
+		}
+		return printJSON(configOutput(current))
+	case "sync-hooks":
+		hooks, err := syncHooks(current)
+		if err != nil {
+			return err
+		}
+		return printJSON(hooks)
+	case "uninstall":
+		cleanup := current
+		cleanup.MonitoringMode = "interval"
+		hooks, err := syncHooks(cleanup)
+		if err != nil {
+			return err
+		}
+		return printJSON(hooks)
+	case "trigger":
+		if len(arguments) < 2 {
+			return errors.New("repository is required")
+		}
+		return writePushTrigger(arguments[1])
 	case "status":
 		return printJSON(status())
 	default:

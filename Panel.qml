@@ -24,12 +24,26 @@ Panel {
   property string errorText: ""
   property bool initialized: false
   property string currentTab: "status"
+  property string monitoringMode: "hybrid"
+  property int pollingInterval: 120
+  property int activePollingInterval: 15
+  property int pushDetectionTimeout: 90
+  property string triggerPath: ""
+  property var hookStatus: ({ "installed": [], "conflicts": [] })
+  property bool triggerWatcherReady: false
+  property double lastTriggerTimestamp: 0
+  property bool pushDetectionActive: false
+  property bool pushRunDetected: false
+  property string pushRepository: ""
+  property string pushBaselineId: ""
+  property double pushDeadline: 0
 
   readonly property color foreground: bar ? bar.foreground : Color.foreground
   readonly property color urgent: bar ? bar.urgent : Color.urgent
   readonly property color runningColor: "#d29922"
   readonly property color successColor: "#3fb950"
-  readonly property color stateColor: presentationState === "failure" ? urgent
+  readonly property color stateColor: pushDetectionActive ? runningColor
+    : presentationState === "failure" ? urgent
     : presentationState === "success" ? successColor
     : presentationState === "running" ? runningColor
     : foreground
@@ -51,6 +65,25 @@ Panel {
 
   function loadConfig() {
     if (!configProcess.running) configProcess.running = true
+  }
+
+  function applyConfig(value) {
+    selectedRepos = value.selected || []
+    projectRoot = value.roots && value.roots.length ? value.roots[0] : ""
+    monitoringMode = value.monitoringMode || "hybrid"
+    pollingInterval = Number(value.pollingInterval || 120)
+    activePollingInterval = Number(value.activePollingInterval || 15)
+    pushDetectionTimeout = Number(value.pushDetectionTimeout || 90)
+    triggerPath = value.triggerPath || ""
+    hookStatus = value.hooks || ({ "installed": [], "conflicts": [] })
+    initialized = true
+  }
+
+  function saveMonitoring() {
+    if (monitoringProcess.running) return
+    monitoringProcess.command = [backend, "set-monitoring", monitoringMode,
+      String(pollingInterval), String(activePollingInterval), String(pushDetectionTimeout)]
+    monitoringProcess.running = true
   }
 
   function refresh() {
@@ -90,6 +123,66 @@ Panel {
 
     lastFingerprint = nextFingerprint
     statusSeen = true
+    updatePushDetection(nextRuns)
+  }
+
+  function runForRepository(items, repository) {
+    for (var i = 0; i < items.length; i++)
+      if (String(items[i].repo || "") === repository) return items[i]
+    return null
+  }
+
+  function updatePushDetection(items) {
+    if (!pushDetectionActive) return
+    var item = runForRepository(items, pushRepository)
+    var id = item ? String(item.id || "") : ""
+    var isNewRun = id !== "" && id !== pushBaselineId
+
+    if (isNewRun && item.state === "running") {
+      pushRunDetected = true
+      pushPollTimer.restart()
+    } else if (isNewRun && item.state !== "running") {
+      stopPushDetection()
+    } else if (Date.now() >= pushDeadline) {
+      stopPushDetection()
+    }
+  }
+
+  function stopPushDetection() {
+    pushDetectionActive = false
+    pushRunDetected = false
+    pushRepository = ""
+    pushBaselineId = ""
+    pushPollTimer.stop()
+  }
+
+  function handlePushTrigger(payload) {
+    var timestamp = Number(payload.timestamp || 0)
+    if (!triggerWatcherReady) {
+      lastTriggerTimestamp = timestamp
+      triggerWatcherReady = true
+      return
+    }
+    if (timestamp <= lastTriggerTimestamp) return
+    lastTriggerTimestamp = timestamp
+    if (monitoringMode === "interval") return
+
+    var repository = String(payload.repo || "")
+    if (repository === "" || selectedRepos.indexOf(repository) < 0) return
+    var current = runForRepository(runs, repository)
+    pushRepository = repository
+    pushBaselineId = current ? String(current.id || "") : ""
+    pushDeadline = Date.now() + pushDetectionTimeout * 1000
+    pushRunDetected = false
+    pushDetectionActive = true
+    pushPollTimer.restart()
+  }
+
+  function normalPollingInterval() {
+    if (overallState === "running") return activePollingInterval * 1000
+    if (monitoringMode === "interval" || monitoringMode === "hybrid")
+      return pollingInterval * 1000
+    return 0
   }
 
   function acknowledgeSuccess() {
@@ -136,6 +229,11 @@ Panel {
     return label + " at " + Qt.formatTime(completedAt, "h:mm AP")
   }
 
+  function recentActionLabel(run) {
+    var repositoryLine = run.repo + (run.branch ? "  ·  " + run.branch : "")
+    return repositoryLine + "\n" + statusLabel(run)
+  }
+
   function runColor(state) {
     if (state === "running") return runningColor
     if (state === "success") return successColor
@@ -150,11 +248,23 @@ Panel {
   }
 
   Timer {
-    interval: root.overallState === "running" ? 15000 : 120000
-    running: root.initialized
+    interval: root.normalPollingInterval()
+    running: root.initialized && !root.pushDetectionActive && interval > 0
     repeat: true
     triggeredOnStart: true
     onTriggered: root.refresh()
+  }
+
+  Timer {
+    id: pushPollTimer
+    interval: root.pushRunDetected ? root.activePollingInterval * 1000 : 5000
+    running: root.pushDetectionActive
+    repeat: true
+    triggeredOnStart: false
+    onTriggered: {
+      if (Date.now() >= root.pushDeadline) root.stopPushDetection()
+      else root.refresh()
+    }
   }
 
   Timer {
@@ -173,9 +283,7 @@ Panel {
       onStreamFinished: {
         try {
           var value = JSON.parse(text)
-          root.selectedRepos = value.selected || []
-          root.projectRoot = value.roots && value.roots.length ? value.roots[0] : ""
-          root.initialized = true
+          root.applyConfig(value)
         } catch (error) {
           root.errorText = "Could not read plugin configuration"
         }
@@ -207,10 +315,41 @@ Panel {
   }
 
   Process {
+    id: monitoringProcess
+    command: []
+    stdout: StdioCollector {
+      id: monitoringOutput
+      waitForEnd: true
+      onStreamFinished: {
+        try { root.applyConfig(JSON.parse(text)) }
+        catch (error) { root.errorText = "Could not read monitoring settings" }
+      }
+    }
+    onExited: function(code) {
+      if (code !== 0) root.errorText = "Could not save monitoring settings"
+    }
+  }
+
+  FileView {
+    id: pushTriggerFile
+    path: root.triggerPath
+    watchChanges: true
+    printErrors: false
+    onLoaded: {
+      try { root.handlePushTrigger(JSON.parse(text())) }
+      catch (error) { }
+    }
+    onFileChanged: reload()
+  }
+
+  Process {
     id: selectionProcess
     command: []
     onExited: function(code) {
-      if (code === 0) root.refresh()
+      if (code === 0) {
+        root.loadConfig()
+        root.refresh()
+      }
       else root.errorText = "Could not save repository selections"
     }
   }
@@ -314,7 +453,9 @@ Panel {
 
           Text {
             width: parent.width
-            text: root.selectedRepos.length === 0
+            text: root.pushDetectionActive
+              ? "Checking after push · " + root.pushRepository
+              : root.selectedRepos.length === 0
               ? "No repositories are being watched. Open Setup to choose some."
               : root.stateLabel(root.overallState) + " · watching " + root.selectedRepos.length
             color: root.stateColor
@@ -347,8 +488,7 @@ Panel {
               leftAlign: true
               bordered: true
               foreground: root.runColor(modelData.state)
-              text: modelData.repo + "  ·  " + root.statusLabel(modelData)
-                + (modelData.branch ? "  ·  " + modelData.branch : "")
+              text: root.recentActionLabel(modelData)
               tooltipText: modelData.workflow || ""
               onClicked: if (modelData.url) Qt.openUrlExternally(modelData.url)
             }
@@ -399,6 +539,98 @@ Panel {
             emptyText: "No GitHub repositories found"
             foreground: root.foreground
             onChanged: function(values) { root.saveSelections(values) }
+          }
+
+          PanelSectionHeader {
+            text: "MONITORING"
+            foreground: root.foreground
+          }
+
+          Dropdown {
+            width: parent.width
+            label: "MODE"
+            value: root.monitoringMode
+            options: [
+              { value: "hybrid", label: "On push + scheduled polling" },
+              { value: "push", label: "On push only" },
+              { value: "interval", label: "Scheduled polling only" }
+            ]
+            foreground: root.foreground
+            onChanged: function(value) {
+              root.monitoringMode = value
+              root.saveMonitoring()
+            }
+          }
+
+          Dropdown {
+            visible: root.monitoringMode !== "push"
+            width: parent.width
+            label: "BACKGROUND POLLING"
+            value: String(root.pollingInterval)
+            options: [
+              { value: "60", label: "Every minute" },
+              { value: "120", label: "Every 2 minutes" },
+              { value: "300", label: "Every 5 minutes" },
+              { value: "600", label: "Every 10 minutes" },
+              { value: "900", label: "Every 15 minutes" },
+              { value: "1800", label: "Every 30 minutes" }
+            ]
+            foreground: root.foreground
+            onChanged: function(value) {
+              root.pollingInterval = Number(value)
+              root.saveMonitoring()
+            }
+          }
+
+          Dropdown {
+            width: parent.width
+            label: "ACTIVE ACTION POLLING"
+            value: String(root.activePollingInterval)
+            options: [
+              { value: "5", label: "Every 5 seconds" },
+              { value: "10", label: "Every 10 seconds" },
+              { value: "15", label: "Every 15 seconds" },
+              { value: "30", label: "Every 30 seconds" }
+            ]
+            foreground: root.foreground
+            onChanged: function(value) {
+              root.activePollingInterval = Number(value)
+              root.saveMonitoring()
+            }
+          }
+
+          Dropdown {
+            visible: root.monitoringMode !== "interval"
+            width: parent.width
+            label: "PUSH DETECTION TIMEOUT"
+            value: String(root.pushDetectionTimeout)
+            options: [
+              { value: "30", label: "30 seconds" },
+              { value: "60", label: "1 minute" },
+              { value: "90", label: "90 seconds" },
+              { value: "120", label: "2 minutes" }
+            ]
+            foreground: root.foreground
+            onChanged: function(value) {
+              root.pushDetectionTimeout = Number(value)
+              root.saveMonitoring()
+            }
+          }
+
+          Text {
+            visible: root.monitoringMode !== "interval"
+            width: parent.width
+            text: {
+              var installed = root.hookStatus.installed || []
+              var conflicts = root.hookStatus.conflicts || []
+              var message = "Push detection enabled for " + installed.length + " local repositories."
+              if (conflicts.length) message += " Existing hooks preserved for: " + conflicts.join(", ")
+              return message
+            }
+            color: root.hookStatus.conflicts && root.hookStatus.conflicts.length ? root.urgent : Qt.darker(root.foreground, 1.3)
+            font.family: Style.font.family
+            font.pixelSize: Style.font.caption
+            wrapMode: Text.WordWrap
           }
         }
       }
