@@ -1,12 +1,16 @@
 package main
 
 import (
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestGitHubName(t *testing.T) {
@@ -46,6 +50,244 @@ func TestAggregateState(t *testing.T) {
 	}
 }
 
+func TestNormalizeConfigMigratesGitHubRepositories(t *testing.T) {
+	value := Config{
+		Selected:   []string{"owner/project"},
+		LocalRepos: map[string]string{"owner/project": "/tmp/project"},
+	}
+	normalizeConfig(&value)
+	if !reflect.DeepEqual(value.Selected, []string{"github:owner/project"}) {
+		t.Fatalf("Selected = %#v", value.Selected)
+	}
+	if value.LocalRepos["github:owner/project"] != "/tmp/project" {
+		t.Fatalf("LocalRepos = %#v", value.LocalRepos)
+	}
+	if len(value.Sources) != 1 || value.Sources[0].ID != "github" {
+		t.Fatalf("Sources = %#v", value.Sources)
+	}
+	if value.Sources[0].AuthMode != "cli" {
+		t.Fatalf("GitHub auth mode = %q", value.Sources[0].AuthMode)
+	}
+}
+
+func TestNormalizeConfigPreservesGitHubTokenSource(t *testing.T) {
+	value := Config{Sources: []Source{{ID: "github-work", Type: "github", Name: "Work"}}}
+	normalizeConfig(&value)
+	if len(value.Sources) != 2 {
+		t.Fatalf("Sources = %#v", value.Sources)
+	}
+	tokenSource := value.Sources[1]
+	if tokenSource.AuthMode != "token" || tokenSource.BaseURL != "https://github.com" ||
+		tokenSource.APIURL != "https://api.github.com" {
+		t.Fatalf("token source = %#v", tokenSource)
+	}
+}
+
+func TestForgejoName(t *testing.T) {
+	source := Source{ID: "forgejo-local", Type: "forgejo", BaseURL: "http://forgejo.localhost:3000"}
+	tests := map[string]string{
+		"ssh://git@forgejo.localhost:2222/owner/project.git": "owner/project",
+		"git@forgejo.localhost:owner/project.git":            "owner/project",
+		"http://forgejo.localhost:3000/owner/project.git":    "owner/project",
+		"https://github.com/owner/project.git":               "",
+	}
+	for remote, expected := range tests {
+		if actual := forgejoName(source, remote); actual != expected {
+			t.Errorf("forgejoName(%q) = %q, want %q", remote, actual, expected)
+		}
+	}
+}
+
+func TestRepositoryIDsForRemote(t *testing.T) {
+	config := defaultConfig()
+	config.Sources = append(config.Sources, Source{
+		ID: "forgejo-local", Type: "forgejo", Name: "Local Forgejo",
+		BaseURL: "http://forgejo.localhost:3000",
+	})
+	actual := repositoryIDsForRemote(config, "ssh://git@forgejo.localhost:2222/owner/project.git")
+	if !reflect.DeepEqual(actual, []string{"forgejo-local:owner/project"}) {
+		t.Fatalf("repositoryIDsForRemote() = %#v", actual)
+	}
+}
+
+func TestRepositoryIDsForGitHubRemoteIncludesEveryGitHubSource(t *testing.T) {
+	config := defaultConfig()
+	config.Sources = append(config.Sources, Source{
+		ID: "github-work", Type: "github", Name: "Work", AuthMode: "token",
+	})
+	actual := repositoryIDsForRemote(config, "git@github.com:owner/project.git")
+	want := []string{"github-work:owner/project", "github:owner/project"}
+	if !reflect.DeepEqual(actual, want) {
+		t.Fatalf("repositoryIDsForRemote() = %#v, want %#v", actual, want)
+	}
+}
+
+func TestForgejoRunState(t *testing.T) {
+	tests := map[string]string{
+		"waiting": "running", "running": "running", "success": "success",
+		"failure": "failure", "cancelled": "cancelled", "": "none", "future": "error",
+	}
+	for status, expected := range tests {
+		if actual := forgejoRunState(status); actual != expected {
+			t.Errorf("forgejoRunState(%q) = %q, want %q", status, actual, expected)
+		}
+	}
+}
+
+func TestForgejoRequest(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(response http.ResponseWriter, request *http.Request) {
+		if request.URL.Path != "/forge/api/v1/user/repos" || request.URL.Query().Get("page") != "2" {
+			t.Errorf("unexpected URL: %s", request.URL.String())
+		}
+		if request.Header.Get("Authorization") != "token test-token" {
+			t.Errorf("Authorization = %q", request.Header.Get("Authorization"))
+		}
+		_ = json.NewEncoder(response).Encode([]RemoteRepo{{Name: "owner/project"}})
+	}))
+	defer server.Close()
+
+	var repositories []RemoteRepo
+	source := Source{BaseURL: server.URL + "/forge"}
+	if err := forgejoRequest(source, "test-token", "user/repos?page=2", &repositories); err != nil {
+		t.Fatal(err)
+	}
+	if len(repositories) != 1 || repositories[0].Name != "owner/project" {
+		t.Fatalf("repositories = %#v", repositories)
+	}
+}
+
+func TestGitHubRequest(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(response http.ResponseWriter, request *http.Request) {
+		if request.URL.Path != "/api/user" {
+			t.Errorf("unexpected URL: %s", request.URL.String())
+		}
+		if request.Header.Get("Authorization") != "Bearer test-token" {
+			t.Errorf("Authorization = %q", request.Header.Get("Authorization"))
+		}
+		if request.Header.Get("Accept") != "application/vnd.github+json" {
+			t.Errorf("Accept = %q", request.Header.Get("Accept"))
+		}
+		_ = json.NewEncoder(response).Encode(githubAPIUser{Login: "octocat"})
+	}))
+	defer server.Close()
+
+	var user githubAPIUser
+	source := Source{APIURL: server.URL + "/api"}
+	if err := githubRequest(source, "test-token", "user", &user); err != nil {
+		t.Fatal(err)
+	}
+	if user.Login != "octocat" {
+		t.Fatalf("user = %#v", user)
+	}
+}
+
+func TestGitHubTokenSourceConnection(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(response http.ResponseWriter, request *http.Request) {
+		if request.URL.Path != "/user" {
+			t.Errorf("unexpected URL: %s", request.URL.String())
+		}
+		_ = json.NewEncoder(response).Encode(githubAPIUser{Login: "work-user"})
+	}))
+	defer server.Close()
+
+	source := Source{ID: "github-work", Type: "github", Name: "Work", AuthMode: "token", APIURL: server.URL}
+	status := testSource(source, "test-token")
+	if status.State != "connected" || status.User != "work-user" {
+		t.Fatalf("status = %#v", status)
+	}
+}
+
+func TestGitHubTokenAccessibleRepositories(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(response http.ResponseWriter, request *http.Request) {
+		if request.URL.Path != "/user/repos" || request.URL.Query().Get("affiliation") != "owner,collaborator,organization_member" {
+			t.Errorf("unexpected URL: %s", request.URL.String())
+		}
+		_ = json.NewEncoder(response).Encode([]RemoteRepo{
+			{Name: "owner/project"},
+			{Name: "owner/archived", Archived: true},
+		})
+	}))
+	defer server.Close()
+
+	source := Source{ID: "github-work", Type: "github", AuthMode: "token", APIURL: server.URL}
+	repositories, err := githubTokenAccessibleRepositoriesWithToken(source, "test-token")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(repositories) != 1 || repositories[0].Name != "owner/project" {
+		t.Fatalf("repositories = %#v", repositories)
+	}
+}
+
+func TestGitHubTokenLatestRun(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(response http.ResponseWriter, request *http.Request) {
+		if request.URL.Path != "/repos/owner/project/actions/runs" || request.URL.Query().Get("per_page") != "1" {
+			t.Errorf("unexpected URL: %s", request.URL.String())
+		}
+		_ = json.NewEncoder(response).Encode(githubAPIRunsResponse{WorkflowRuns: []githubAPIWorkflowRun{{
+			ID: 42, Status: "completed", Conclusion: "success", Name: "CI", HeadBranch: "main",
+			HTMLURL: "https://github.com/owner/project/actions/runs/42", DisplayTitle: "Test", UpdatedAt: "2026-08-21T12:00:00Z",
+		}}})
+	}))
+	defer server.Close()
+
+	source := Source{ID: "github-work", Type: "github", Name: "Work", AuthMode: "token", APIURL: server.URL}
+	run := githubTokenLatestRunWithToken(source, "github-work:owner/project", "owner/project", "", "test-token")
+	if run.State != "success" || run.ID != 42 || run.Workflow != "CI" || run.Branch != "main" {
+		t.Fatalf("run = %#v", run)
+	}
+}
+
+func TestSourceSlug(t *testing.T) {
+	if actual := sourceSlug("github", "Work GitHub"); actual != "github-work" {
+		t.Fatalf("sourceSlug() = %q", actual)
+	}
+}
+
+func TestReadSecretReturnsAfterNewlineWithoutWaitingForEOF(t *testing.T) {
+	reader, writer, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reader.Close()
+	defer writer.Close()
+
+	type result struct {
+		value string
+		err   error
+	}
+	completed := make(chan result, 1)
+	go func() {
+		value, readErr := readSecret(reader)
+		completed <- result{value: value, err: readErr}
+	}()
+	if _, err := writer.WriteString("test-token\n"); err != nil {
+		t.Fatal(err)
+	}
+
+	select {
+	case actual := <-completed:
+		if actual.err != nil || actual.value != "test-token" {
+			t.Fatalf("readSecret() = %q, %v", actual.value, actual.err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("readSecret waited for EOF after receiving a complete line")
+	}
+}
+
+func TestGitHubTokenSourceDoesNotExposeInaccessibleLocalRepositories(t *testing.T) {
+	config := defaultConfig()
+	config.Sources = append(config.Sources, Source{
+		ID: "github-work", Type: "github", AuthMode: "token",
+	})
+	if allowsLocalRepositoryFallback(config, "github-work:owner/private") {
+		t.Fatal("token source allowed a local repository missing from its API results")
+	}
+	if !allowsLocalRepositoryFallback(config, "github:owner/private") {
+		t.Fatal("built-in GitHub source no longer allows its existing local fallback")
+	}
+}
+
 func TestUniqueSorted(t *testing.T) {
 	actual := uniqueSorted([]string{"b/repo", "", "a/repo", "b/repo"})
 	if len(actual) != 2 || actual[0] != "a/repo" || actual[1] != "b/repo" {
@@ -55,16 +297,16 @@ func TestUniqueSorted(t *testing.T) {
 
 func TestCompletionNotificationArgs(t *testing.T) {
 	item := WorkflowRun{
-		Repo: "owner/project", Workflow: "Deploy", State: "success",
+		Repo: "owner/project", SourceName: "GitHub", Workflow: "Deploy", State: "success",
 		URL: "https://github.com/owner/project/actions/runs/123",
 	}
 	want := []string{
 		"notification", "send",
-		"--app-name", "GitHub Actions Status",
+		"--app-name", "Git Actions Status",
 		"--glyph", "\uf841",
 		"--urgency", "normal",
 		"--exec", "xdg-open 'https://github.com/owner/project/actions/runs/123'",
-		"GitHub Actions Status: Passed", "owner/project · Deploy",
+		"Git Actions Status: Passed", "GitHub · owner/project · Deploy",
 	}
 	if actual := completionNotificationArgs(item); !reflect.DeepEqual(actual, want) {
 		t.Fatalf("completionNotificationArgs() = %#v, want %#v", actual, want)
@@ -87,8 +329,8 @@ func TestNormalizeConfigMonitoringDefaults(t *testing.T) {
 }
 
 func TestManagedHookContent(t *testing.T) {
-	actual := managedHookContent("/tmp/backend go", "owner/project")
-	want := "#!/bin/sh\n# omarchy-ci-monitor-managed\n'/tmp/backend go' trigger 'owner/project'\n"
+	actual := managedHookContent("/tmp/backend go", "/tmp/project path")
+	want := "#!/bin/sh\n# omarchy-ci-monitor-managed\n'/tmp/backend go' trigger-remote '/tmp/project path' \"$1\" \"$2\"\n"
 	if actual != want {
 		t.Fatalf("managedHookContent() = %q, want %q", actual, want)
 	}
@@ -114,9 +356,9 @@ func TestSyncHooksPreservesExistingHooks(t *testing.T) {
 	}
 
 	config := Config{
-		Selected: []string{"owner/managed", "owner/conflict"},
+		Selected: []string{"github:owner/managed", "github:owner/conflict"},
 		LocalRepos: map[string]string{
-			"owner/managed": managedRepo, "owner/conflict": conflictRepo,
+			"github:owner/managed": managedRepo, "github:owner/conflict": conflictRepo,
 		},
 		MonitoringMode: "hybrid",
 	}
@@ -124,8 +366,8 @@ func TestSyncHooksPreservesExistingHooks(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !reflect.DeepEqual(status.Installed, []string{"owner/managed"}) ||
-		!reflect.DeepEqual(status.Conflicts, []string{"owner/conflict"}) {
+	if !reflect.DeepEqual(status.Installed, []string{"github:owner/managed"}) ||
+		!reflect.DeepEqual(status.Conflicts, []string{"github:owner/conflict"}) {
 		t.Fatalf("syncHooks() = %#v", status)
 	}
 	managedData, err := os.ReadFile(filepath.Join(managedRepo, ".git", "hooks", "pre-push"))
@@ -167,8 +409,8 @@ func TestUninstallCommandRemovesManagedHooks(t *testing.T) {
 	}
 
 	config := defaultConfig()
-	config.Selected = []string{"owner/project"}
-	config.LocalRepos = map[string]string{"owner/project": repositoryPath}
+	config.Selected = []string{"github:owner/project"}
+	config.LocalRepos = map[string]string{"github:owner/project": repositoryPath}
 	if err := saveJSON(configPath(), config); err != nil {
 		t.Fatal(err)
 	}

@@ -1,5 +1,6 @@
 import QtQuick
 import Quickshell
+import Quickshell.Io
 import qs.Commons
 import qs.Ui
 
@@ -53,6 +54,19 @@ BarWidget {
     }
   }
 
+  IpcHandler {
+    target: root.moduleName
+
+    function open() { root.open() }
+    function close() { root.close() }
+    function show() { root.open() }
+    function hide() { root.close() }
+    function toggle() { root.toggle() }
+    function refresh() {
+      if (panelLoader.item) panelLoader.item.refresh()
+    }
+  }
+
   BarIconButton {
     id: button
     anchors.fill: parent
@@ -65,9 +79,9 @@ BarWidget {
     fontSize: Style.font.icon
     tooltipText: panelLoader.item
       ? panelLoader.item.checkingActive
-        ? "GitHub Actions Status: Checking for actions"
-        : "GitHub Actions Status: " + panelLoader.item.stateLabel(panelLoader.item.overallState)
-      : "GitHub Actions Status"
+        ? "Git Actions Status: Checking for actions"
+        : "Git Actions Status: " + panelLoader.item.stateLabel(panelLoader.item.presentationState)
+      : "Git Actions Status"
 
     onPressed: function(buttonCode) {
       if (!panelLoader.item) return

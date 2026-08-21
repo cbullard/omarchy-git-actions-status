@@ -1,37 +1,46 @@
-# GitHub Actions Status for Omarchy
+<p align="center">
+  <img src="assets/gas-logo.png" alt="GAS — Git Actions Status" width="640">
+</p>
 
-An Omarchy Quattro bar widget for monitoring GitHub Actions across selected
-repositories. It discovers repositories through the authenticated GitHub CLI,
-can suggest GitHub remotes found below a local project folder, and opens recent
-workflow runs directly on GitHub.
+# Git Actions Status for Omarchy
+
+An Omarchy Quattro bar widget for monitoring GitHub Actions and Forgejo Actions
+across selected repositories. GitHub and any number of self-hosted Forgejo
+instances can be connected and monitored at the same time.
 
 ## Screenshots
 
 ### Recent workflow status
 
-![GitHub Actions Status panel showing a successful workflow](status.png)
+![Git Actions Status panel showing a successful workflow](status.png)
 
 ### Repository and monitoring setup
 
-![GitHub Actions Status setup panel with push-only monitoring](setup.png)
+![Git Actions Status setup panel with push-only monitoring](setup.png)
 
 ## Features
 
-- Fixed GitHub status icon in the Omarchy bar
-- Cyan while checking GitHub for a new workflow
+- Fixed Git Actions Status icon in the Omarchy bar
+- Cyan while checking a source for a new workflow
 - Amber while a workflow is running
 - Green for five minutes after success, or until acknowledged by clicking
 - Red when the most recent monitored workflow failed
-- Status and Setup tabs
-- Local Git repository discovery and current-branch awareness
-- Searchable selection from repositories accessible to the GitHub account
+- White while idle; the tooltip reports the current display state rather than
+  the result of the most recent workflow
+- Status, Repos, and Setup tabs
+- Simultaneous GitHub CLI, GitHub token, and Forgejo sources
+- Local Git repository discovery, multi-remote matching, and current-branch
+  awareness
+- Searchable repository selection across all connected sources
 - Desktop notification when an observed running workflow completes
 
 ## Requirements
 
 - Omarchy Quattro
-- `gh`, authenticated with access to the repositories being monitored
+- `gh`, when using the built-in GitHub CLI source
 - `git`
+- `secret-tool` when adding GitHub token or Forgejo sources (provided by
+  libsecret on Omarchy)
 
 Selected repositories must have a GitHub Actions workflow before a push can
 progress from the cyan checking state to amber running and a completed state.
@@ -42,8 +51,11 @@ Authenticate GitHub CLI before using the widget:
 gh auth login
 ```
 
-The `repo` and `workflow` token scopes are sufficient for private repositories
-and workflow status.
+You can instead add one or more named GitHub token sources. Fine-grained tokens
+are recommended: select the repositories to monitor and grant **Actions:
+Read-only** repository permission. Classic tokens are also accepted; the
+`repo` and `workflow` scopes cover private repository and workflow status
+access.
 
 ## Install
 
@@ -59,12 +71,33 @@ omarchy bar put io.github.cbullard.github-actions --section right
 
 ## Usage
 
-Click the GitHub icon and open **Setup**. Choose the folder containing your
-local projects, then select one or more repositories from the searchable list.
+Click the Actions icon and open **Setup**. GitHub is available through the
+authenticated GitHub CLI. Use **Add GitHub token source** to connect another
+GitHub account with a fine-grained or classic personal access token. Each token
+source has its own name, repository list, and keyring entry, so personal, work,
+and automation accounts can be connected at the same time.
+
+The optional `GAS.desktop` launcher entry opens the panel directly and is
+searchable by **GAS** or **Git Actions Status**. Once installed in
+`~/.local/share/applications` with the bundled `gas` command available on the
+user's `PATH`, it calls the plugin's shell IPC endpoint without opening a
+separate application window. The same `gas` command opens the panel from a
+terminal.
+
+Use **Add Forgejo source** to connect a local or remote Forgejo instance with
+its base URL and an access token. Forgejo URLs are not fixed to the bundled
+local test server: for example,
+`http://forgejo.localhost:3000` and `https://git.example.com` are both valid.
+
+Choose a **Local project folder** in Setup so repository remotes and checked-out
+branches can be detected. Then open **Repos** and select repositories from any
+combination of connected sources. Repositories are stored with a source-qualified
+identity, so repositories with the same `owner/name` on different servers can
+both be monitored.
 
 The **Status** tab shows the latest run for each selected repository. Local
-repositories are filtered to the branch currently checked out; GitHub-only
-repositories show their latest run. Click a run to open it on GitHub.
+repositories are filtered to the branch currently checked out; remote-only
+repositories show their latest run. Click a run to open it on its source.
 
 Right-click the bar icon to refresh immediately. The plugin polls every 15
 seconds while a run is active and every two minutes otherwise.
@@ -78,21 +111,27 @@ The Setup tab offers three monitoring modes:
   expires.
 - **Scheduled polling only** checks GitHub at the selected background interval.
 - **On push + scheduled polling** combines fast local push detection with a
-  fallback for runs started by collaborators, schedules, or GitHub's website.
+  fallback for runs started by collaborators, schedules, or a source's website.
 
 Background and active-run polling intervals and the push detection timeout are
 configurable. The push detection timeout determines how long the icon remains
-cyan while waiting for GitHub to create a workflow run. Push detection uses a
-managed `pre-push` hook in each selected local repository. The plugin never
-replaces an existing hook; any conflict is reported in Setup. Disabling push
-monitoring removes only hooks marked as managed by this plugin.
+cyan while waiting for the destination source to create a workflow run. Push
+detection uses the actual remote passed to Git's `pre-push` hook, so a local
+repository with both GitHub and Forgejo remotes can monitor either or both.
+The plugin never replaces an existing hook; any conflict is reported in Setup.
+Disabling push monitoring removes only hooks marked as managed by this plugin.
 
 ## Data and security
 
 Omarchy plugins run unsandboxed with the current user's permissions. This
-plugin executes its bundled Go backend, `gh`, `git`, and Omarchy's native
-notification command. It does not
-store a GitHub token; authentication remains managed by GitHub CLI.
+plugin executes its bundled Go backend, `gh`, `git`, `secret-tool`, and
+Omarchy's native notification command. GitHub CLI authentication remains
+managed by `gh`. User-entered GitHub and Forgejo access tokens are sent to the
+backend over standard input and stored in the desktop Secret Service, not in
+the plugin configuration or process arguments. GitHub token sources connect
+directly to `api.github.com`; they do not alter the active GitHub CLI account.
+TLS certificates are validated normally. The UI warns before saving a
+non-local Forgejo HTTP URL.
 
 Configuration is stored at:
 
@@ -120,14 +159,32 @@ CGO_ENABLED=0 GOOS=linux GOARCH=amd64 \
   go build -trimpath -ldflags="-s -w -buildid=" -o backend-go .
 ```
 
-It reads the same configuration and supports the same commands:
+### Local Forgejo integration environment
+
+A loopback-only Forgejo server and Actions runner are available for developing
+and testing self-hosted provider support without a VPS:
+
+```sh
+./test/forgejo/manage.sh up
+./test/forgejo/manage.sh smoke
+```
+
+See [`test/forgejo/README.md`](test/forgejo/README.md) for credentials, service
+management, and reset commands. Generated credentials and instance data stay
+outside Git.
+
+It reads the same configuration and supports the same commands. Repository
+identifiers are source-qualified (`github:owner/repository` or
+`forgejo-name:owner/repository`):
 
 ```sh
 ./backend-go config
 ./backend-go options
 ./backend-go status
 ./backend-go set-root ~/Code
-./backend-go set-selections '["owner/repository"]'
+./backend-go sources
+printf '%s\n' "$TOKEN" | ./backend-go save-github-source '' 'Work GitHub'
+./backend-go set-selections '["github:owner/repository"]'
 ```
 
 The bundled executable currently supports Linux x86-64, the architecture

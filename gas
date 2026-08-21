@@ -1,0 +1,9 @@
+#!/bin/sh
+
+omarchy-shell -q io.github.cbullard.github-actions show
+
+# GAS opens an existing layer-shell panel instead of creating a new toplevel.
+# Omarchy's app launcher otherwise waits for a window and leaves its generic
+# "Launching…" OSD visible until the 15-second timeout.
+sleep 2.2
+omarchy-shell -q osd close

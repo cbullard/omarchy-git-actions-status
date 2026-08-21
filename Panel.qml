@@ -1,6 +1,7 @@
 import QtQuick
 import QtQuick.Dialogs
 import Quickshell
+import Quickshell.Hyprland
 import Quickshell.Io
 import qs.Commons
 import qs.Ui
@@ -20,10 +21,16 @@ Panel {
   property bool statusSeen: false
   property var runs: []
   property var selectedRepos: []
+  property var sources: []
+  property var sourceStatuses: []
   property string projectRoot: ""
   property string errorText: ""
   property bool initialized: false
   property string currentTab: "status"
+  property string focusSection: "tabs"
+  property int tabCursorIndex: 0
+  property int contentCursorIndex: -1
+  property bool keyboardCursorActive: true
   property string monitoringMode: "hybrid"
   property int pollingInterval: 120
   property int activePollingInterval: 15
@@ -38,6 +45,26 @@ Panel {
   property string pushRepository: ""
   property string pushBaselineId: ""
   property double pushDeadline: 0
+  property bool sourceEditorOpen: false
+  property string editingSourceId: ""
+  property string sourceTypeDraft: ""
+  property string sourceNameDraft: ""
+  property string sourceUrlDraft: ""
+  property string sourceTokenDraft: ""
+  property string sourceActionError: ""
+  property string activeTestSourceId: ""
+  property string lastTestSourceId: ""
+  property string lastTestState: ""
+  property string lastTestMessage: ""
+  property bool deselectConfirmOpen: false
+  property string pendingDeselectRepository: ""
+  property bool removeSourceConfirmOpen: false
+  property string pendingRemoveSourceId: ""
+  property string pendingRemoveSourceName: ""
+  property bool helpOpen: false
+  property bool externalFocusTrackingReady: false
+  property string externalFocusAddress: ""
+  property int externalFocusWorkspaceId: -1
 
   readonly property color foreground: bar ? bar.foreground : Color.foreground
   readonly property color urgent: bar ? bar.urgent : Color.urgent
@@ -53,12 +80,50 @@ Panel {
     : foreground
   readonly property string stateIcon: "󰊤"
 
+  function captureExternalFocus() {
+    externalFocusAddress = Hyprland.activeToplevel
+      ? String(Hyprland.activeToplevel.address || "") : ""
+    externalFocusWorkspaceId = Hyprland.focusedWorkspace
+      ? Number(Hyprland.focusedWorkspace.id) : -1
+  }
+
   function open() {
+    captureExternalFocus()
     root.controller.show()
   }
 
   function close() {
     root.controller.hide()
+  }
+
+  function toggle() {
+    if (opened) close()
+    else open()
+  }
+
+  function dismissFromKeyboard() {
+    if (helpOpen) closeHelp()
+    else if (deselectConfirmOpen) cancelDeselectRepository()
+    else if (removeSourceConfirmOpen) cancelRemoveSource()
+    else close()
+  }
+
+  function openHelp() {
+    helpOpen = true
+    keyboardCursorActive = false
+  }
+
+  function closeHelp() {
+    helpOpen = false
+    keyboardCursorActive = true
+    Qt.callLater(function() {
+      if (root.opened) keyCatcher.forceActiveFocus()
+    })
+  }
+
+  function toggleHelp() {
+    if (helpOpen) closeHelp()
+    else openHelp()
   }
 
   function switchPanel(direction) {
@@ -71,8 +136,13 @@ Panel {
     if (!configProcess.running) configProcess.running = true
   }
 
+  function loadSources() {
+    if (!sourceListProcess.running) sourceListProcess.running = true
+  }
+
   function applyConfig(value) {
     selectedRepos = value.selected || []
+    sources = value.sources || []
     projectRoot = value.roots && value.roots.length ? value.roots[0] : ""
     monitoringMode = value.monitoringMode || "hybrid"
     pollingInterval = Number(value.pollingInterval || 120)
@@ -81,6 +151,359 @@ Panel {
     triggerPath = value.triggerPath || ""
     hookStatus = value.hooks || ({ "installed": [], "conflicts": [] })
     initialized = true
+  }
+
+  function sourceForId(sourceId) {
+    for (var i = 0; i < sources.length; i++)
+      if (String(sources[i].id || "") === sourceId) return sources[i]
+    return null
+  }
+
+  function sourceStatusForId(sourceId) {
+    for (var i = 0; i < sourceStatuses.length; i++)
+      if (String(sourceStatuses[i].id || "") === sourceId) return sourceStatuses[i]
+    return null
+  }
+
+  function sourceSummary(source) {
+    var sourceId = String(source.id || "")
+    if (activeTestSourceId === sourceId) return "Testing connection…"
+    if (lastTestSourceId === sourceId && lastTestState !== "") return lastTestMessage
+    var status = sourceStatusForId(sourceId)
+    if (!status) return "Checking connection…"
+    if (status.state === "connected")
+      return "Connected" + (status.user ? " as " + status.user : "")
+    return status.error || "Unavailable"
+  }
+
+  function sourceConnectionDetail(source) {
+    if (source.type === "github") {
+      if (source.authMode === "token") return "GitHub token authentication"
+      return "GitHub CLI authentication"
+    }
+    return String(source.baseUrl || "Forgejo")
+  }
+
+  function sourceIsEditable(source) {
+    return source.type === "forgejo"
+      || (source.type === "github" && source.authMode === "token")
+  }
+
+  function sourceSummaryColor(source) {
+    var sourceId = String(source.id || "")
+    if (activeTestSourceId === sourceId) return checkingColor
+    if (lastTestSourceId === sourceId)
+      return lastTestState === "success" ? successColor : urgent
+    var status = sourceStatusForId(sourceId)
+    return !status ? Qt.darker(foreground, 1.3)
+      : status.state === "connected" ? successColor : urgent
+  }
+
+  function sourceTestButtonLabel(sourceId) {
+    sourceId = String(sourceId || "")
+    if (activeTestSourceId === sourceId) return "Testing…"
+    if (lastTestSourceId === sourceId)
+      return lastTestState === "success" ? "Passed" : "Failed"
+    return "Test"
+  }
+
+  function beginSourceTest(sourceId) {
+    sourceTestResultTimer.stop()
+    activeTestSourceId = String(sourceId || "")
+    lastTestSourceId = ""
+    lastTestState = ""
+    lastTestMessage = ""
+  }
+
+  function finishSourceTest(sourceId, succeeded, message) {
+    activeTestSourceId = ""
+    lastTestSourceId = String(sourceId || "")
+    lastTestState = succeeded ? "success" : "error"
+    lastTestMessage = String(message || (succeeded ? "Connection test passed" : "Connection test failed"))
+    sourceTestResultTimer.restart()
+  }
+
+  function clearSourceTestResult() {
+    lastTestSourceId = ""
+    lastTestState = ""
+    lastTestMessage = ""
+  }
+
+  function selectedSourceCount() {
+    var seen = ({})
+    var count = 0
+    for (var i = 0; i < selectedRepos.length; i++) {
+      var value = String(selectedRepos[i] || "")
+      var separator = value.indexOf(":")
+      var sourceId = separator >= 0 ? value.slice(0, separator) : "github"
+      if (!seen[sourceId]) {
+        seen[sourceId] = true
+        count++
+      }
+    }
+    return count
+  }
+
+  function selectTab(index) {
+    var tabs = ["status", "repos", "setup"]
+    if (index < 0 || index >= tabs.length) return
+    tabCursorIndex = index
+    currentTab = tabs[index]
+    focusSection = "tabs"
+    contentCursorIndex = -1
+    panelScroll.contentY = 0
+  }
+
+  function moveTab(direction) {
+    selectTab((tabCursorIndex + (direction < 0 ? -1 : 1) + 3) % 3)
+  }
+
+  function appendKeyboardTarget(targets, item) {
+    if (item && item.visible && item.enabled !== false) targets.push(item)
+  }
+
+  function keyboardTargets() {
+    var targets = []
+    var i
+    if (currentTab === "status") {
+      for (i = 0; i < runRepeater.count; i++) appendKeyboardTarget(targets, runRepeater.itemAt(i))
+    } else if (currentTab === "repos") {
+      appendKeyboardTarget(targets, repoPicker)
+      for (i = 0; i < selectedRepoRepeater.count; i++) appendKeyboardTarget(targets, selectedRepoRepeater.itemAt(i))
+    } else if (currentTab === "setup") {
+      for (i = 0; i < sourceRepeater.count; i++) {
+        var row = sourceRepeater.itemAt(i)
+        if (!row || typeof row.keyboardTargets !== "function") continue
+        var rowTargets = row.keyboardTargets()
+        for (var j = 0; j < rowTargets.length; j++) appendKeyboardTarget(targets, rowTargets[j])
+      }
+      appendKeyboardTarget(targets, addGitHubSourceButton)
+      appendKeyboardTarget(targets, addForgejoSourceButton)
+      appendKeyboardTarget(targets, cancelSourceButton)
+      appendKeyboardTarget(targets, saveSourceButton)
+      appendKeyboardTarget(targets, browseButton)
+      appendKeyboardTarget(targets, modeDropdown)
+      appendKeyboardTarget(targets, backgroundDropdown)
+      appendKeyboardTarget(targets, activeDropdown)
+      appendKeyboardTarget(targets, timeoutDropdown)
+    }
+    return targets
+  }
+
+  function currentContentTarget() {
+    var targets = keyboardTargets()
+    if (contentCursorIndex < 0 || contentCursorIndex >= targets.length) return null
+    return targets[contentCursorIndex]
+  }
+
+  function targetHasCursor(item) {
+    return keyboardCursorActive && focusSection === "content" && currentContentTarget() === item
+  }
+
+  function ensureTargetVisible(target) {
+    if (!target) return
+    var point = target.mapToItem(content, 0, 0)
+    var margin = Style.spacing.md
+    var top = point.y
+    var bottom = top + target.height
+    if (top < panelScroll.contentY + margin)
+      panelScroll.contentY = Math.max(0, top - margin)
+    else if (bottom > panelScroll.contentY + panelScroll.height - margin)
+      panelScroll.contentY = Math.min(panelScroll.contentHeight - panelScroll.height, bottom - panelScroll.height + margin)
+  }
+
+  function enterTabContent() {
+    var targets = keyboardTargets()
+    if (targets.length === 0) return
+    focusSection = "content"
+    contentCursorIndex = 0
+    ensureTargetVisible(targets[0])
+  }
+
+  function moveKeyboardCursor(dx, dy) {
+    keyboardCursorActive = true
+    if (focusSection === "tabs") {
+      if (dx !== 0) moveTab(dx)
+      else if (dy > 0) enterTabContent()
+      return
+    }
+    if (dy === 0) return
+    var targets = keyboardTargets()
+    if (targets.length === 0) {
+      focusSection = "tabs"
+      contentCursorIndex = -1
+      return
+    }
+    if (dy < 0 && contentCursorIndex <= 0) {
+      focusSection = "tabs"
+      contentCursorIndex = -1
+      panelScroll.contentY = 0
+      return
+    }
+    contentCursorIndex = Math.max(0, Math.min(targets.length - 1, contentCursorIndex + (dy < 0 ? -1 : 1)))
+    ensureTargetVisible(targets[contentCursorIndex])
+  }
+
+  function activateKeyboardCursor() {
+    if (focusSection !== "content") return
+    var target = currentContentTarget()
+    if (!target) return
+    if (typeof target.open === "function") target.open()
+    else if (typeof target.clicked === "function") target.clicked()
+  }
+
+  function keyboardInputBlocked() {
+    return helpOpen
+      || deselectConfirmOpen
+      || removeSourceConfirmOpen
+      || repoPicker.popupOpen
+      || sourceNameField.activeFocus
+      || sourceUrlField.activeFocus
+      || sourceTokenField.activeFocus
+      || rootField.activeFocus
+      || modeDropdown.popupOpen
+      || backgroundDropdown.popupOpen
+      || activeDropdown.popupOpen
+      || timeoutDropdown.popupOpen
+  }
+
+  function selectedRepositoryLabel(repositoryId) {
+    var value = String(repositoryId || "")
+    var separator = value.indexOf(":")
+    var sourceId = separator >= 0 ? value.slice(0, separator) : "github"
+    var repository = separator >= 0 ? value.slice(separator + 1) : value
+    var source = sourceForId(sourceId)
+    var sourceName = source ? String(source.name || sourceId) : sourceId
+    return sourceName + "  ·  " + repository
+  }
+
+  function deselectRepository(repositoryId) {
+    if (selectionProcess.running) return
+    var remaining = []
+    for (var i = 0; i < selectedRepos.length; i++)
+      if (String(selectedRepos[i]) !== String(repositoryId)) remaining.push(selectedRepos[i])
+    saveSelections(remaining)
+  }
+
+  function requestDeselectRepository(repositoryId) {
+    if (selectionProcess.running) return
+    pendingDeselectRepository = String(repositoryId || "")
+    deselectConfirmOpen = pendingDeselectRepository !== ""
+  }
+
+  function cancelDeselectRepository() {
+    deselectConfirmOpen = false
+    pendingDeselectRepository = ""
+  }
+
+  function confirmDeselectRepository() {
+    var repositoryId = pendingDeselectRepository
+    cancelDeselectRepository()
+    if (repositoryId !== "") deselectRepository(repositoryId)
+  }
+
+  function beginAddSource(sourceType) {
+    editingSourceId = ""
+    sourceTypeDraft = sourceType
+    sourceNameDraft = ""
+    sourceUrlDraft = ""
+    sourceTokenDraft = ""
+    sourceActionError = ""
+    sourceEditorOpen = true
+  }
+
+  function beginEditSource(source) {
+    editingSourceId = String(source.id || "")
+    sourceTypeDraft = source.type === "github" ? "github-token" : "forgejo"
+    sourceNameDraft = String(source.name || "")
+    sourceUrlDraft = String(source.baseUrl || "")
+    sourceTokenDraft = ""
+    sourceActionError = ""
+    sourceEditorOpen = true
+  }
+
+  function toggleSourceEdit(source) {
+    var sourceId = String(source.id || "")
+    if (sourceEditorOpen && editingSourceId === sourceId) cancelSourceEdit()
+    else beginEditSource(source)
+  }
+
+  function cancelSourceEdit() {
+    sourceEditorOpen = false
+    editingSourceId = ""
+    sourceTypeDraft = ""
+    sourceTokenDraft = ""
+    sourceActionError = ""
+  }
+
+  function saveSource() {
+    if (sourceActionProcess.running) return
+    sourceActionError = ""
+    sourceActionProcess.actionKind = "save"
+    sourceActionProcess.targetSourceId = editingSourceId
+    sourceActionProcess.responseError = ""
+    sourceActionProcess.responseState = ""
+    sourceActionProcess.responseUser = ""
+    sourceActionProcess.secret = sourceTokenDraft
+    if (sourceTypeDraft === "github-token")
+      sourceActionProcess.command = [backend, "save-github-source", editingSourceId,
+        sourceNameDraft.trim()]
+    else
+      sourceActionProcess.command = [backend, "save-source", editingSourceId,
+        sourceNameDraft.trim(), sourceUrlDraft.trim()]
+    sourceActionProcess.running = true
+  }
+
+  function testSource(sourceId) {
+    if (sourceActionProcess.running) return
+    sourceActionError = ""
+    beginSourceTest(sourceId)
+    sourceActionProcess.actionKind = "test"
+    sourceActionProcess.targetSourceId = sourceId
+    sourceActionProcess.responseError = ""
+    sourceActionProcess.responseState = ""
+    sourceActionProcess.responseUser = ""
+    sourceActionProcess.command = [backend, "test-source", sourceId]
+    sourceActionProcess.running = true
+  }
+
+  function removeSource(sourceId) {
+    if (sourceActionProcess.running) return
+    sourceActionError = ""
+    sourceActionProcess.actionKind = "remove"
+    sourceActionProcess.targetSourceId = sourceId
+    sourceActionProcess.responseError = ""
+    sourceActionProcess.responseState = ""
+    sourceActionProcess.responseUser = ""
+    sourceActionProcess.command = [backend, "remove-source", sourceId]
+    sourceActionProcess.running = true
+  }
+
+  function requestRemoveSource(source) {
+    if (sourceActionProcess.running) return
+    pendingRemoveSourceId = String(source.id || "")
+    pendingRemoveSourceName = String(source.name || "source")
+    removeSourceConfirmOpen = pendingRemoveSourceId !== ""
+  }
+
+  function cancelRemoveSource() {
+    removeSourceConfirmOpen = false
+    pendingRemoveSourceId = ""
+    pendingRemoveSourceName = ""
+  }
+
+  function confirmRemoveSource() {
+    var sourceId = pendingRemoveSourceId
+    cancelRemoveSource()
+    if (sourceId !== "") removeSource(sourceId)
+  }
+
+  function insecureRemoteSource() {
+    var value = sourceUrlDraft.trim().toLowerCase()
+    if (value.indexOf("http://") !== 0) return false
+    var host = value.slice(7).split("/")[0].split(":")[0]
+    return host !== "localhost" && host !== "127.0.0.1" && host !== "[::1]"
+      && host.slice(-10) !== ".localhost"
   }
 
   function saveMonitoring() {
@@ -102,7 +525,7 @@ Panel {
   function fingerprint(items) {
     var parts = []
     for (var i = 0; i < items.length; i++)
-      parts.push(String(items[i].repo || "") + ":" + String(items[i].id || "") + ":" + String(items[i].state || ""))
+      parts.push(String(items[i].repoId || items[i].repo || "") + ":" + String(items[i].id || "") + ":" + String(items[i].state || ""))
     return parts.join("|")
   }
 
@@ -137,7 +560,7 @@ Panel {
 
   function runForRepository(items, repository) {
     for (var i = 0; i < items.length; i++)
-      if (String(items[i].repo || "") === repository) return items[i]
+      if (String(items[i].repoId || items[i].repo || "") === repository) return items[i]
     return null
   }
 
@@ -218,6 +641,25 @@ Panel {
     selectionProcess.running = true
   }
 
+  function addRepositorySelection(values) {
+    if (!values || typeof values.length !== "number" || values.length === 0) return
+    var repository = String(values[values.length - 1] || "")
+    repoPicker.values = []
+    repoPicker.close()
+    if (repository === "") return
+
+    var updated = []
+    var alreadySelected = false
+    for (var i = 0; i < selectedRepos.length; i++) {
+      var existing = String(selectedRepos[i] || "")
+      updated.push(existing)
+      if (existing === repository) alreadySelected = true
+    }
+    if (alreadySelected) return
+    updated.push(repository)
+    saveSelections(updated)
+  }
+
   function stateLabel(state) {
     if (state === "running") return "Running"
     if (state === "success") return "Passed"
@@ -231,7 +673,7 @@ Panel {
 
   function statusLabel(run) {
     var label = stateLabel(run.state)
-    if (run.status !== "completed" || !run.updatedAt) return label
+    if (run.state === "running" || run.state === "none" || !run.updatedAt) return label
 
     var completedAt = new Date(run.updatedAt)
     if (isNaN(completedAt.getTime())) return label
@@ -240,7 +682,8 @@ Panel {
 
   function recentActionLabel(run) {
     var repositoryLine = run.repo + (run.branch ? "  ·  " + run.branch : "")
-    return repositoryLine + "\n" + statusLabel(run)
+    var sourceLine = (run.sourceName || "GitHub") + "  ·  " + statusLabel(run)
+    return repositoryLine + "\n" + sourceLine
   }
 
   function runColor(state) {
@@ -252,8 +695,45 @@ Panel {
 
   Component.onCompleted: loadConfig()
   onOpenedChanged: if (opened) {
-    currentTab = "status"
+    externalFocusTrackingReady = false
+    externalFocusArmTimer.restart()
+    keyboardCursorActive = true
+    selectTab(0)
+    Qt.callLater(function() {
+      if (root.opened) keyCatcher.forceActiveFocus()
+    })
     refresh()
+  } else {
+    externalFocusArmTimer.stop()
+    externalFocusTrackingReady = false
+    helpOpen = false
+    cancelDeselectRepository()
+    cancelRemoveSource()
+  }
+
+  Timer {
+    id: externalFocusArmTimer
+    interval: 250
+    repeat: false
+    onTriggered: root.externalFocusTrackingReady = true
+  }
+
+  Connections {
+    target: Hyprland
+
+    function onActiveToplevelChanged() {
+      if (!root.opened || !root.externalFocusTrackingReady) return
+      var address = Hyprland.activeToplevel
+        ? String(Hyprland.activeToplevel.address || "") : ""
+      if (address !== root.externalFocusAddress) root.close()
+    }
+
+    function onFocusedWorkspaceChanged() {
+      if (!root.opened || !root.externalFocusTrackingReady) return
+      var workspaceId = Hyprland.focusedWorkspace
+        ? Number(Hyprland.focusedWorkspace.id) : -1
+      if (workspaceId !== root.externalFocusWorkspaceId) root.close()
+    }
   }
 
   Timer {
@@ -283,6 +763,13 @@ Panel {
     onTriggered: root.presentationState = "idle"
   }
 
+  Timer {
+    id: sourceTestResultTimer
+    interval: 5000
+    repeat: false
+    onTriggered: root.clearSourceTestResult()
+  }
+
   Process {
     id: configProcess
     command: [root.backend, "config"]
@@ -298,7 +785,91 @@ Panel {
         }
       }
     }
-    onExited: function(code) { if (code === 0) root.refresh() }
+    onExited: function(code) {
+      if (code === 0) {
+        root.loadSources()
+        root.refresh()
+      }
+    }
+  }
+
+  Process {
+    id: sourceListProcess
+    command: [root.backend, "sources"]
+    stdout: StdioCollector {
+      waitForEnd: true
+      onStreamFinished: {
+        try {
+          var value = JSON.parse(text)
+          if (value.error) root.sourceActionError = value.error
+          else root.sourceStatuses = value
+        } catch (error) {
+          root.sourceActionError = "Could not read source connections"
+        }
+      }
+    }
+  }
+
+  Process {
+    id: sourceActionProcess
+    property string actionKind: ""
+    property string targetSourceId: ""
+    property string secret: ""
+    property string responseError: ""
+    property string responseState: ""
+    property string responseUser: ""
+    command: []
+    stdinEnabled: true
+    onStarted: {
+      if (actionKind === "save") write(secret + "\n")
+      secret = ""
+      root.sourceTokenDraft = ""
+    }
+    stdout: StdioCollector {
+      waitForEnd: true
+      onStreamFinished: {
+        sourceActionProcess.responseError = ""
+        sourceActionProcess.responseState = ""
+        sourceActionProcess.responseUser = ""
+        try {
+          var value = JSON.parse(text)
+          if (value.error) sourceActionProcess.responseError = value.error
+          sourceActionProcess.responseState = String(value.state || "")
+          sourceActionProcess.responseUser = String(value.user || "")
+        } catch (error) { }
+      }
+    }
+    onExited: function(code) {
+      var completedAction = actionKind
+      var completedSourceId = targetSourceId
+
+      if (completedAction === "test") {
+        var succeeded = code === 0 && responseError === "" && responseState === "connected"
+        var message = responseError
+        if (succeeded)
+          message = "Connected" + (responseUser !== "" ? " as " + responseUser : "") + " · Test passed"
+        else if (message === "")
+          message = code === 0 ? "Could not read connection test result" : "Connection test failed"
+        root.finishSourceTest(completedSourceId, succeeded, message)
+        actionKind = ""
+        targetSourceId = ""
+        root.loadSources()
+        return
+      }
+
+      if (code !== 0) {
+        root.sourceActionError = responseError || "Source action failed"
+        actionKind = ""
+        targetSourceId = ""
+        return
+      }
+      if (completedAction === "save" || completedAction === "remove") root.cancelSourceEdit()
+      actionKind = ""
+      targetSourceId = ""
+      root.loadConfig()
+      root.loadSources()
+      repoPicker.refresh()
+    }
   }
 
   Process {
@@ -312,7 +883,7 @@ Panel {
           var value = JSON.parse(text)
           root.applyStatus(value)
         } catch (error) {
-          root.errorText = "Could not read GitHub Actions status"
+          root.errorText = "Could not read Git Actions status"
         }
       }
     }
@@ -320,7 +891,7 @@ Panel {
     onExited: function(code) {
       root.manualChecking = false
       if (code !== 0 && root.errorText === "")
-        root.errorText = String(statusError.text || "GitHub query failed").trim()
+        root.errorText = String(statusError.text || "Source query failed").trim()
     }
   }
 
@@ -385,15 +956,64 @@ Panel {
     owner: root.hostWidget || root
     bar: root.bar
     open: root.opened
+    focusTarget: keyCatcher
     contentWidth: panel.fittedContentWidth(Style.space(420))
     contentHeight: panel.fittedContentHeight(content.implicitHeight + Style.space(24), Style.space(590))
 
-    Flickable {
+    Item {
+      id: keyCatcher
       anchors.fill: parent
-      contentWidth: width
-      contentHeight: content.implicitHeight + Style.space(24)
-      clip: true
-      boundsBehavior: Flickable.StopAtBounds
+      focus: true
+      Keys.priority: Keys.BeforeItem
+      Keys.onPressed: function(event) {
+        if (event.key === Qt.Key_Escape) {
+          root.dismissFromKeyboard()
+          event.accepted = true
+          return
+        }
+        if (root.helpOpen) {
+          if (event.text === "?" || event.key === Qt.Key_Question) root.closeHelp()
+          event.accepted = true
+          return
+        }
+        if (root.keyboardInputBlocked()) return
+        if (event.text === "?" || event.key === Qt.Key_Question) {
+          root.openHelp()
+        } else if (root.currentTab === "status"
+            && event.key === Qt.Key_R
+            && !(event.modifiers & (Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier))) {
+          root.manualRefresh()
+        } else if (event.text === "1" || event.key === Qt.Key_1) {
+          root.selectTab(0)
+        } else if (event.text === "2" || event.key === Qt.Key_2) {
+          root.selectTab(1)
+        } else if (event.text === "3" || event.key === Qt.Key_3) {
+          root.selectTab(2)
+        } else if (event.key === Qt.Key_Left) {
+          root.moveKeyboardCursor(-1, 0)
+        } else if (event.key === Qt.Key_Right) {
+          root.moveKeyboardCursor(1, 0)
+        } else if (event.key === Qt.Key_Up) {
+          root.moveKeyboardCursor(0, -1)
+        } else if (event.key === Qt.Key_Down) {
+          root.moveKeyboardCursor(0, 1)
+        } else if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter || event.key === Qt.Key_Space) {
+          root.activateKeyboardCursor()
+        } else if (event.key === Qt.Key_Tab || event.key === Qt.Key_Backtab) {
+          root.switchPanel((event.modifiers & Qt.ShiftModifier) || event.key === Qt.Key_Backtab ? -1 : 1)
+        } else {
+          return
+        }
+        event.accepted = true
+      }
+
+      Flickable {
+        id: panelScroll
+        anchors.fill: parent
+        contentWidth: width
+        contentHeight: content.implicitHeight + Style.space(24)
+        clip: true
+        boundsBehavior: Flickable.StopAtBounds
 
       Column {
         id: content
@@ -405,8 +1025,8 @@ Panel {
           spacing: Style.spacing.md
 
           Text {
-            width: parent.width - refreshButton.width - parent.spacing
-            text: "GitHub Actions Status"
+            width: parent.width - helpButton.width - refreshButton.width - parent.spacing * 2
+            text: "Git Actions Status"
             color: root.foreground
             font.family: Style.font.family
             font.pixelSize: Style.font.title
@@ -414,9 +1034,17 @@ Panel {
           }
 
           PanelActionButton {
+            id: helpButton
+            iconText: "?"
+            tooltipText: "Help (?)"
+            foreground: root.foreground
+            onClicked: root.toggleHelp()
+          }
+
+          PanelActionButton {
             id: refreshButton
             iconText: "󰑐"
-            tooltipText: "Refresh"
+            tooltipText: root.currentTab === "status" ? "Refresh (R)" : "Refresh"
             foreground: root.foreground
             onClicked: root.manualRefresh()
           }
@@ -427,21 +1055,75 @@ Panel {
           spacing: Style.spacing.md
 
           Button {
-            width: (parent.width - parent.spacing) / 2
+            id: statusTabButton
+            width: (parent.width - parent.spacing * 2) / 3
             text: "Status"
             selected: root.currentTab === "status"
             bordered: true
             foreground: root.foreground
-            onClicked: root.currentTab = "status"
+            onClicked: root.selectTab(0)
+
+            Rectangle {
+              anchors.left: parent.left
+              anchors.right: parent.right
+              anchors.bottom: parent.bottom
+              anchors.leftMargin: Style.spacing.sm
+              anchors.rightMargin: Style.spacing.sm
+              height: Math.max(Style.focusBorderWidth, Style.normalBorderWidth)
+              radius: height / 2
+              color: Style.selectedStateColor(root.foreground, Color.accent)
+              visible: root.keyboardCursorActive && root.focusSection === "tabs" && root.tabCursorIndex === 0
+              enabled: false
+              z: 2
+            }
           }
 
           Button {
-            width: (parent.width - parent.spacing) / 2
+            id: reposTabButton
+            width: (parent.width - parent.spacing * 2) / 3
+            text: "Repos"
+            selected: root.currentTab === "repos"
+            bordered: true
+            foreground: root.foreground
+            onClicked: root.selectTab(1)
+
+            Rectangle {
+              anchors.left: parent.left
+              anchors.right: parent.right
+              anchors.bottom: parent.bottom
+              anchors.leftMargin: Style.spacing.sm
+              anchors.rightMargin: Style.spacing.sm
+              height: Math.max(Style.focusBorderWidth, Style.normalBorderWidth)
+              radius: height / 2
+              color: Style.selectedStateColor(root.foreground, Color.accent)
+              visible: root.keyboardCursorActive && root.focusSection === "tabs" && root.tabCursorIndex === 1
+              enabled: false
+              z: 2
+            }
+          }
+
+          Button {
+            id: setupTabButton
+            width: (parent.width - parent.spacing * 2) / 3
             text: "Setup"
             selected: root.currentTab === "setup"
             bordered: true
             foreground: root.foreground
-            onClicked: root.currentTab = "setup"
+            onClicked: root.selectTab(2)
+
+            Rectangle {
+              anchors.left: parent.left
+              anchors.right: parent.right
+              anchors.bottom: parent.bottom
+              anchors.leftMargin: Style.spacing.sm
+              anchors.rightMargin: Style.spacing.sm
+              height: Math.max(Style.focusBorderWidth, Style.normalBorderWidth)
+              radius: height / 2
+              color: Style.selectedStateColor(root.foreground, Color.accent)
+              visible: root.keyboardCursorActive && root.focusSection === "tabs" && root.tabCursorIndex === 2
+              enabled: false
+              z: 2
+            }
           }
         }
 
@@ -468,8 +1150,9 @@ Panel {
               : root.pushDetectionActive && !root.pushRunDetected
               ? "Checking after push · " + root.pushRepository
               : root.selectedRepos.length === 0
-              ? "No repositories are being watched. Open Setup to choose some."
+              ? "No repositories are being watched. Open Repos to choose some."
               : root.stateLabel(root.overallState) + " · watching " + root.selectedRepos.length
+                + " across " + root.selectedSourceCount() + (root.selectedSourceCount() === 1 ? " source" : " sources")
             color: root.stateColor
             font.family: Style.font.family
             font.pixelSize: Style.font.body
@@ -492,6 +1175,7 @@ Panel {
           }
 
           Repeater {
+            id: runRepeater
             model: root.runs
 
             Button {
@@ -499,10 +1183,80 @@ Panel {
               width: statusPage.width
               leftAlign: true
               bordered: true
+              hasCursor: root.targetHasCursor(this)
               foreground: root.runColor(modelData.state)
               text: root.recentActionLabel(modelData)
               tooltipText: modelData.workflow || ""
               onClicked: if (modelData.url) Qt.openUrlExternally(modelData.url)
+            }
+          }
+        }
+
+        Column {
+          id: reposPage
+          visible: root.currentTab === "repos"
+          width: parent.width
+          spacing: Style.spacing.lg
+
+          PanelSectionHeader {
+            text: "REPOSITORIES"
+            foreground: root.foreground
+          }
+
+          Text {
+            width: parent.width
+            text: "Choose repositories from every configured source."
+            color: Qt.darker(root.foreground, 1.3)
+            font.family: Style.font.family
+            font.pixelSize: Style.font.caption
+            wrapMode: Text.WordWrap
+          }
+
+          MultiSelect {
+            id: repoPicker
+            width: parent.width
+            label: "SELECT REPOSITORY"
+            values: []
+            optionsCommand: [root.backend, "options"]
+            placeholderText: "Search…"
+            noSelectionText: "Search…"
+            emptyText: "No repositories found from configured sources"
+            foreground: root.foreground
+            hasCursor: root.targetHasCursor(this)
+            onChanged: function(values) { root.addRepositorySelection(values) }
+          }
+
+          PanelSectionHeader {
+            visible: root.selectedRepos.length > 0
+            text: "SELECTED REPOSITORIES"
+            foreground: root.foreground
+          }
+
+          Text {
+            visible: root.selectedRepos.length > 0
+            width: parent.width
+            text: "Click a repository below to stop watching it."
+            color: Qt.darker(root.foreground, 1.3)
+            font.family: Style.font.family
+            font.pixelSize: Style.font.caption
+            wrapMode: Text.WordWrap
+          }
+
+          Repeater {
+            id: selectedRepoRepeater
+            model: root.selectedRepos
+
+            Button {
+              required property var modelData
+              width: reposPage.width
+              text: "󰅖  " + root.selectedRepositoryLabel(modelData)
+              tooltipText: "Stop watching " + root.selectedRepositoryLabel(modelData)
+              leftAlign: true
+              bordered: true
+              hasCursor: root.targetHasCursor(this)
+              foreground: root.foreground
+              enabled: !selectionProcess.running
+              onClicked: root.requestDeselectRepository(modelData)
             }
           }
         }
@@ -514,7 +1268,255 @@ Panel {
           spacing: Style.spacing.lg
 
           PanelSectionHeader {
-            text: "PROJECT FOLDER"
+            text: "SOURCES"
+            foreground: root.foreground
+          }
+
+          Text {
+            visible: root.sourceActionError !== "" && !root.sourceEditorOpen
+            width: parent.width
+            text: root.sourceActionError
+            color: root.urgent
+            font.family: Style.font.family
+            font.pixelSize: Style.font.caption
+            wrapMode: Text.WordWrap
+          }
+
+          Repeater {
+            id: sourceRepeater
+            model: root.sources
+
+            Column {
+              required property var modelData
+              width: setupPage.width
+              spacing: Style.spacing.sm
+
+              function keyboardTargets() {
+                return [sourceTestButton, sourceEditButton, sourceRemoveButton]
+              }
+
+              Text {
+                width: parent.width
+                text: modelData.name || "Source"
+                color: root.foreground
+                font.family: Style.font.family
+                font.pixelSize: Style.font.body
+                font.bold: true
+              }
+
+              Text {
+                width: parent.width
+                text: root.sourceConnectionDetail(modelData)
+                color: Qt.darker(root.foreground, 1.3)
+                font.family: Style.font.family
+                font.pixelSize: Style.font.caption
+                elide: Text.ElideRight
+              }
+
+              Text {
+                width: parent.width
+                text: root.sourceSummary(modelData)
+                color: root.sourceSummaryColor(modelData)
+                font.family: Style.font.family
+                font.pixelSize: Style.font.caption
+                wrapMode: Text.WordWrap
+              }
+
+              Row {
+                width: parent.width
+                spacing: Style.spacing.md
+
+                Button {
+                  id: sourceTestButton
+                  text: root.sourceTestButtonLabel(String(modelData.id || ""))
+                  bordered: true
+                  hasCursor: root.targetHasCursor(this)
+                  foreground: {
+                    var sourceId = String(modelData.id || "")
+                    if (root.activeTestSourceId === sourceId) return root.checkingColor
+                    if (root.lastTestSourceId === sourceId)
+                      return root.lastTestState === "success" ? root.successColor : root.urgent
+                    return root.foreground
+                  }
+                  enabled: !sourceActionProcess.running
+                  onClicked: root.testSource(String(modelData.id || ""))
+                }
+
+                Button {
+                  id: sourceEditButton
+                  visible: root.sourceIsEditable(modelData)
+                  text: selected ? "Close" : "Edit"
+                  selected: root.sourceEditorOpen
+                    && root.editingSourceId === String(modelData.id || "")
+                  bordered: true
+                  hasCursor: root.targetHasCursor(this)
+                  foreground: root.foreground
+                  enabled: !sourceActionProcess.running
+                  onClicked: root.toggleSourceEdit(modelData)
+                }
+
+                Button {
+                  id: sourceRemoveButton
+                  visible: root.sourceIsEditable(modelData)
+                  text: "Remove"
+                  bordered: true
+                  hasCursor: root.targetHasCursor(this)
+                  foreground: root.urgent
+                  enabled: !sourceActionProcess.running
+                  onClicked: root.requestRemoveSource(modelData)
+                }
+              }
+
+              Rectangle {
+                width: parent.width
+                height: 1
+                color: Qt.darker(root.foreground, 1.8)
+              }
+            }
+          }
+
+          Button {
+            id: addGitHubSourceButton
+            visible: !root.sourceEditorOpen
+            width: parent.width
+            text: "Add GitHub token source"
+            bordered: true
+            hasCursor: root.targetHasCursor(this)
+            foreground: root.foreground
+            onClicked: root.beginAddSource("github-token")
+          }
+
+          Button {
+            id: addForgejoSourceButton
+            visible: !root.sourceEditorOpen
+            width: parent.width
+            text: "Add Forgejo source"
+            bordered: true
+            hasCursor: root.targetHasCursor(this)
+            foreground: root.foreground
+            onClicked: root.beginAddSource("forgejo")
+          }
+
+          Column {
+            visible: root.sourceEditorOpen
+            width: parent.width
+            spacing: Style.spacing.md
+
+            PanelSectionHeader {
+              text: {
+                var action = root.editingSourceId === "" ? "ADD " : "EDIT "
+                return action + (root.sourceTypeDraft === "github-token" ? "GITHUB TOKEN SOURCE" : "FORGEJO SOURCE")
+              }
+              foreground: root.foreground
+            }
+
+            TextField {
+              id: sourceNameField
+              width: parent.width
+              text: root.sourceNameDraft
+              placeholderText: root.sourceTypeDraft === "github-token"
+                ? "Display name, e.g. Work GitHub"
+                : "Display name, e.g. Production Forgejo"
+              foreground: root.foreground
+              onTextChanged: if (text !== root.sourceNameDraft) root.sourceNameDraft = text
+            }
+
+            TextField {
+              id: sourceUrlField
+              visible: root.sourceTypeDraft === "forgejo"
+              width: parent.width
+              text: root.sourceUrlDraft
+              placeholderText: "https://git.example.com"
+              foreground: root.foreground
+              onTextChanged: if (text !== root.sourceUrlDraft) root.sourceUrlDraft = text
+            }
+
+            TextField {
+              id: sourceTokenField
+              width: parent.width
+              text: root.sourceTokenDraft
+              password: true
+              placeholderText: root.editingSourceId === "" ? "Access token" : "Access token (leave blank to keep current)"
+              foreground: root.foreground
+              onTextChanged: if (text !== root.sourceTokenDraft) root.sourceTokenDraft = text
+            }
+
+            Text {
+              visible: root.sourceTypeDraft === "forgejo" && root.insecureRemoteSource()
+              width: parent.width
+              text: "Warning: this remote source uses HTTP, so its token is not protected by TLS."
+              color: root.urgent
+              font.family: Style.font.family
+              font.pixelSize: Style.font.caption
+              wrapMode: Text.WordWrap
+            }
+
+            Text {
+              visible: root.sourceTypeDraft === "github-token"
+              width: parent.width
+              text: "Use a fine-grained token with Actions: read access for the repositories you want to monitor. The token is stored in the desktop keyring."
+              color: Qt.darker(root.foreground, 1.3)
+              font.family: Style.font.family
+              font.pixelSize: Style.font.caption
+              wrapMode: Text.WordWrap
+            }
+
+            Text {
+              visible: root.sourceActionError !== ""
+              width: parent.width
+              text: root.sourceActionError
+              color: root.urgent
+              font.family: Style.font.family
+              font.pixelSize: Style.font.caption
+              wrapMode: Text.WordWrap
+            }
+
+            Row {
+              width: parent.width
+              spacing: Style.spacing.md
+
+              Button {
+                id: cancelSourceButton
+                width: (parent.width - parent.spacing) / 2
+                text: "Cancel"
+                bordered: true
+                hasCursor: root.targetHasCursor(this)
+                foreground: root.foreground
+                enabled: !sourceActionProcess.running
+                onClicked: root.cancelSourceEdit()
+              }
+
+              Button {
+                id: saveSourceButton
+                width: (parent.width - parent.spacing) / 2
+                text: sourceActionProcess.running ? "Connecting…" : "Save source"
+                bordered: true
+                hasCursor: root.targetHasCursor(this)
+                foreground: root.foreground
+                enabled: !sourceActionProcess.running
+                  && root.sourceNameDraft.trim() !== ""
+                  && (root.sourceTypeDraft === "github-token" || root.sourceUrlDraft.trim() !== "")
+                  && (root.editingSourceId !== "" || root.sourceTokenDraft !== "")
+                onClicked: root.saveSource()
+              }
+            }
+          }
+
+          Item {
+            width: parent.width
+            height: Style.spacing.lg
+
+            Rectangle {
+              anchors.left: parent.left
+              anchors.right: parent.right
+              anchors.verticalCenter: parent.verticalCenter
+              height: 1
+              color: Qt.darker(root.foreground, 1.8)
+            }
+          }
+
+          PanelSectionHeader {
+            text: "LOCAL PROJECT FOLDER"
             foreground: root.foreground
           }
 
@@ -535,22 +1537,10 @@ Panel {
               id: browseButton
               text: "Browse"
               bordered: true
+              hasCursor: root.targetHasCursor(this)
               foreground: root.foreground
               onClicked: folderPicker.open()
             }
-          }
-
-          MultiSelect {
-            id: repoPicker
-            width: parent.width
-            label: "REPOSITORIES"
-            values: root.selectedRepos
-            optionsCommand: [root.backend, "options"]
-            placeholderText: "Search GitHub repositories…"
-            noSelectionText: "Choose repositories"
-            emptyText: "No GitHub repositories found"
-            foreground: root.foreground
-            onChanged: function(values) { root.saveSelections(values) }
           }
 
           PanelSectionHeader {
@@ -559,6 +1549,7 @@ Panel {
           }
 
           Dropdown {
+            id: modeDropdown
             width: parent.width
             label: "MODE"
             value: root.monitoringMode
@@ -568,6 +1559,7 @@ Panel {
               { value: "interval", label: "Scheduled polling only" }
             ]
             foreground: root.foreground
+            hasCursor: root.targetHasCursor(this)
             onChanged: function(value) {
               root.monitoringMode = value
               root.saveMonitoring()
@@ -575,6 +1567,7 @@ Panel {
           }
 
           Dropdown {
+            id: backgroundDropdown
             visible: root.monitoringMode !== "push"
             width: parent.width
             label: "BACKGROUND POLLING"
@@ -588,6 +1581,7 @@ Panel {
               { value: "1800", label: "Every 30 minutes" }
             ]
             foreground: root.foreground
+            hasCursor: root.targetHasCursor(this)
             onChanged: function(value) {
               root.pollingInterval = Number(value)
               root.saveMonitoring()
@@ -595,6 +1589,7 @@ Panel {
           }
 
           Dropdown {
+            id: activeDropdown
             width: parent.width
             label: "ACTIVE ACTION POLLING"
             value: String(root.activePollingInterval)
@@ -605,6 +1600,7 @@ Panel {
               { value: "30", label: "Every 30 seconds" }
             ]
             foreground: root.foreground
+            hasCursor: root.targetHasCursor(this)
             onChanged: function(value) {
               root.activePollingInterval = Number(value)
               root.saveMonitoring()
@@ -612,6 +1608,7 @@ Panel {
           }
 
           Dropdown {
+            id: timeoutDropdown
             visible: root.monitoringMode !== "interval"
             width: parent.width
             label: "PUSH DETECTION TIMEOUT"
@@ -623,6 +1620,7 @@ Panel {
               { value: "120", label: "2 minutes" }
             ]
             foreground: root.foreground
+            hasCursor: root.targetHasCursor(this)
             onChanged: function(value) {
               root.pushDetectionTimeout = Number(value)
               root.saveMonitoring()
@@ -645,7 +1643,174 @@ Panel {
             wrapMode: Text.WordWrap
           }
         }
+        }
       }
+    }
+
+    Item {
+      anchors.fill: parent
+      visible: root.helpOpen
+      z: 9
+
+      Rectangle {
+        anchors.fill: parent
+        color: Util.alpha(Color.background, 0.72)
+
+        MouseArea {
+          anchors.fill: parent
+          onClicked: root.closeHelp()
+        }
+      }
+
+      BorderSurface {
+        id: helpCard
+        width: Math.min(parent.width - Style.space(24), Style.space(380))
+        height: helpContent.implicitHeight + contentTopInset + contentBottomInset
+        anchors.centerIn: parent
+        color: Color.background
+        borderSpec: Border.flat(
+          Style.selectedStateColor(root.foreground, Color.accent),
+          Math.max(1, Style.normalBorderWidth))
+        padding: Style.space(16)
+        radius: Style.cornerRadius
+
+        MouseArea {
+          anchors.fill: parent
+          onClicked: function(mouse) { mouse.accepted = true }
+        }
+
+        Column {
+          id: helpContent
+          anchors.left: parent.left
+          anchors.right: parent.right
+          anchors.top: parent.top
+          anchors.leftMargin: helpCard.contentLeftInset
+          anchors.rightMargin: helpCard.contentRightInset
+          anchors.topMargin: helpCard.contentTopInset
+          spacing: Style.spacing.md
+
+          Row {
+            width: parent.width
+            spacing: Style.spacing.md
+
+            Text {
+              width: parent.width - closeHelpButton.width - parent.spacing
+              text: "GAS help"
+              color: root.foreground
+              font.family: Style.font.family
+              font.pixelSize: Style.font.title
+              font.bold: true
+            }
+
+            PanelActionButton {
+              id: closeHelpButton
+              iconText: "×"
+              tooltipText: "Close help"
+              foreground: root.foreground
+              onClicked: root.closeHelp()
+            }
+          }
+
+          Text {
+            width: parent.width
+            text: "Keyboard and launcher shortcuts"
+            color: Qt.darker(root.foreground, 1.3)
+            font.family: Style.font.family
+            font.pixelSize: Style.font.caption
+          }
+
+          Rectangle {
+            width: parent.width
+            height: Math.max(1, Style.normalBorderWidth)
+            color: Util.alpha(root.foreground, Style.normalBorderAlpha)
+          }
+
+          Repeater {
+            model: [
+              { keys: "1  2  3", action: "Switch directly to Status, Repos, or Setup" },
+              { keys: "←  →", action: "Move between tabs" },
+              { keys: "↑  ↓", action: "Move through controls" },
+              { keys: "Enter / Space", action: "Activate the highlighted control" },
+              { keys: "R", action: "Refresh while on the Status tab" },
+              { keys: "Esc", action: "Close help, a dialog, or GAS" },
+              { keys: "?", action: "Open or close this help" },
+              { keys: "Tab / Shift+Tab", action: "Move to the next or previous bar panel" },
+              { keys: "gas", action: "Open GAS from the app launcher" },
+              { keys: "Click bar icon", action: "Open GAS" },
+              { keys: "Right-click icon", action: "Refresh action status" }
+            ]
+
+            Row {
+              required property var modelData
+              width: helpContent.width
+              spacing: Style.spacing.md
+
+              BorderSurface {
+                id: shortcutKey
+                width: Style.space(116)
+                height: Math.max(Style.space(26), shortcutKeyText.implicitHeight + Style.spacing.sm)
+                anchors.verticalCenter: parent.verticalCenter
+                color: Style.normalFillFor(root.foreground, Color.accent)
+                borderSpec: Border.controlSpec("normal", root.foreground, Color.accent)
+                radius: Style.cornerRadius
+
+                Text {
+                  id: shortcutKeyText
+                  anchors.centerIn: parent
+                  text: modelData.keys
+                  color: Style.selectedStateColor(root.foreground, Color.accent)
+                  font.family: Style.font.family
+                  font.pixelSize: Style.font.caption
+                  font.bold: true
+                }
+              }
+
+              Text {
+                width: parent.width - shortcutKey.width - parent.spacing
+                anchors.verticalCenter: parent.verticalCenter
+                text: modelData.action
+                color: root.foreground
+                font.family: Style.font.family
+                font.pixelSize: Style.font.caption
+                wrapMode: Text.WordWrap
+              }
+            }
+          }
+
+          Text {
+            width: parent.width
+            text: "Press ? or Esc to return."
+            color: Qt.darker(root.foreground, 1.3)
+            font.family: Style.font.family
+            font.pixelSize: Style.font.caption
+            horizontalAlignment: Text.AlignRight
+          }
+        }
+      }
+    }
+
+    ConfirmDialog {
+      anchors.fill: parent
+      opened: root.deselectConfirmOpen
+      z: 10
+      message: "Stop watching " + root.selectedRepositoryLabel(root.pendingDeselectRepository) + "?"
+      confirmText: "Stop watching"
+      background: Color.background
+      foreground: root.foreground
+      onCanceled: root.cancelDeselectRepository()
+      onConfirmed: root.confirmDeselectRepository()
+    }
+
+    ConfirmDialog {
+      anchors.fill: parent
+      opened: root.removeSourceConfirmOpen
+      z: 10
+      message: "Remove " + root.pendingRemoveSourceName + " and stop watching its repositories?"
+      confirmText: "Remove source"
+      background: Color.background
+      foreground: root.foreground
+      onCanceled: root.cancelRemoveSource()
+      onConfirmed: root.confirmRemoveSource()
     }
   }
 }
