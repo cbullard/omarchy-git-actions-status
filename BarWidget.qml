@@ -71,7 +71,7 @@ BarWidget {
     id: button
     anchors.fill: parent
     bar: root.bar
-    text: "\uf841"
+    text: "󰟊"
     foreground: panelLoader.item
       ? panelLoader.item.stateColor
       : (root.bar ? root.bar.barForeground : Color.foreground)
@@ -79,9 +79,9 @@ BarWidget {
     fontSize: Style.font.icon
     tooltipText: panelLoader.item
       ? panelLoader.item.checkingActive
-        ? "Git Actions Status: Checking for actions"
-        : "Git Actions Status: " + panelLoader.item.stateLabel(panelLoader.item.presentationState)
-      : "Git Actions Status"
+        ? "GAS: Checking for actions"
+        : "GAS: " + panelLoader.item.stateLabel(panelLoader.item.presentationState)
+      : "GAS"
 
     onPressed: function(buttonCode) {
       if (!panelLoader.item) return

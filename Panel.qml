@@ -958,7 +958,9 @@ Panel {
     open: root.opened
     focusTarget: keyCatcher
     contentWidth: panel.fittedContentWidth(Style.space(420))
-    contentHeight: panel.fittedContentHeight(content.implicitHeight + Style.space(24), Style.space(590))
+    contentHeight: root.helpOpen
+      ? panel.fittedContentHeight(helpCard.naturalHeight + Style.space(24))
+      : panel.fittedContentHeight(content.implicitHeight + Style.space(24), Style.space(590))
 
     Item {
       id: keyCatcher
@@ -1024,17 +1026,48 @@ Panel {
           width: parent.width
           spacing: Style.spacing.md
 
-          Text {
-            width: parent.width - helpButton.width - refreshButton.width - parent.spacing * 2
-            text: "Git Actions Status"
-            color: root.foreground
-            font.family: Style.font.family
-            font.pixelSize: Style.font.title
-            font.bold: true
+          Image {
+            id: headerLogo
+            width: height * 503 / 575
+            height: Style.space(28)
+            anchors.verticalCenter: parent.verticalCenter
+            source: Qt.resolvedUrl("assets/gas-icon.png")
+            fillMode: Image.PreserveAspectFit
+            smooth: true
+            mipmap: true
+            asynchronous: true
+          }
+
+          Row {
+            id: headerTitle
+            width: parent.width - headerLogo.width - helpButton.width - refreshButton.width - parent.spacing * 3
+            anchors.verticalCenter: parent.verticalCenter
+            spacing: Style.spacing.sm
+
+            Text {
+              id: gasTitle
+              anchors.verticalCenter: parent.verticalCenter
+              text: "GAS"
+              color: root.foreground
+              font.family: Style.font.family
+              font.pixelSize: Style.font.title
+              font.bold: true
+            }
+
+            Text {
+              width: parent.width - gasTitle.width - parent.spacing
+              anchors.verticalCenter: parent.verticalCenter
+              text: "(Git Actions Status)"
+              color: Qt.darker(root.foreground, 1.3)
+              font.family: Style.font.family
+              font.pixelSize: Style.font.bodySmall
+              elide: Text.ElideRight
+            }
           }
 
           PanelActionButton {
             id: helpButton
+            anchors.verticalCenter: parent.verticalCenter
             iconText: "?"
             tooltipText: "Help (?)"
             foreground: root.foreground
@@ -1043,6 +1076,7 @@ Panel {
 
           PanelActionButton {
             id: refreshButton
+            anchors.verticalCenter: parent.verticalCenter
             iconText: "󰑐"
             tooltipText: root.currentTab === "status" ? "Refresh (R)" : "Refresh"
             foreground: root.foreground
@@ -1664,8 +1698,11 @@ Panel {
 
       BorderSurface {
         id: helpCard
+        readonly property real naturalHeight: helpContent.implicitHeight
+          + contentTopInset + contentBottomInset
+
         width: Math.min(parent.width - Style.space(24), Style.space(380))
-        height: helpContent.implicitHeight + contentTopInset + contentBottomInset
+        height: Math.min(naturalHeight, parent.height - Style.space(24))
         anchors.centerIn: parent
         color: Color.background
         borderSpec: Border.flat(
@@ -1679,15 +1716,22 @@ Panel {
           onClicked: function(mouse) { mouse.accepted = true }
         }
 
-        Column {
-          id: helpContent
-          anchors.left: parent.left
-          anchors.right: parent.right
-          anchors.top: parent.top
+        Flickable {
+          id: helpScroll
+          anchors.fill: parent
           anchors.leftMargin: helpCard.contentLeftInset
           anchors.rightMargin: helpCard.contentRightInset
           anchors.topMargin: helpCard.contentTopInset
-          spacing: Style.spacing.md
+          anchors.bottomMargin: helpCard.contentBottomInset
+          contentWidth: width
+          contentHeight: helpContent.implicitHeight
+          clip: true
+          boundsBehavior: Flickable.StopAtBounds
+
+          Column {
+            id: helpContent
+            width: helpScroll.width
+            spacing: Style.spacing.md
 
           Row {
             width: parent.width
@@ -1777,13 +1821,14 @@ Panel {
             }
           }
 
-          Text {
-            width: parent.width
-            text: "Press ? or Esc to return."
-            color: Qt.darker(root.foreground, 1.3)
-            font.family: Style.font.family
-            font.pixelSize: Style.font.caption
-            horizontalAlignment: Text.AlignRight
+            Text {
+              width: parent.width
+              text: "Press ? or Esc to return."
+              color: Qt.darker(root.foreground, 1.3)
+              font.family: Style.font.family
+              font.pixelSize: Style.font.caption
+              horizontalAlignment: Text.AlignRight
+            }
           }
         }
       }
