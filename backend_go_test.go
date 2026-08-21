@@ -83,6 +83,58 @@ func TestNormalizeConfigPreservesGitHubTokenSource(t *testing.T) {
 	}
 }
 
+func TestSaveJSONUsesPrivatePermissions(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "nested", "config.json")
+	if err := saveJSON(path, map[string]string{"source": "forgejo"}); err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if mode := info.Mode().Perm(); mode != 0o600 {
+		t.Fatalf("saved file mode = %#o, want 0600", mode)
+	}
+}
+
+func TestLoadJSONTightensExistingPermissions(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.json")
+	if err := os.WriteFile(path, []byte("{\"source\":\"github\"}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var value map[string]string
+	if err := loadJSON(path, &value); err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if mode := info.Mode().Perm(); mode != 0o600 {
+		t.Fatalf("loaded file mode = %#o, want 0600", mode)
+	}
+}
+
+func TestEnsurePushTriggerFileTightensExistingPermissions(t *testing.T) {
+	stateHome := t.TempDir()
+	t.Setenv("XDG_STATE_HOME", stateHome)
+	path := triggerPath()
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte("{\"timestamp\":0}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	ensurePushTriggerFile()
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if mode := info.Mode().Perm(); mode != 0o600 {
+		t.Fatalf("push trigger file mode = %#o, want 0600", mode)
+	}
+}
+
 func TestForgejoName(t *testing.T) {
 	source := Source{ID: "forgejo-local", Type: "forgejo", BaseURL: "http://forgejo.localhost:3000"}
 	tests := map[string]string{

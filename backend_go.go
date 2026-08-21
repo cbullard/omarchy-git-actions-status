@@ -274,6 +274,9 @@ func loadJSON(path string, target any) error {
 	if err != nil {
 		return err
 	}
+	if err := os.Chmod(path, 0o600); err != nil {
+		return err
+	}
 	return json.Unmarshal(data, target)
 }
 
@@ -296,10 +299,16 @@ func saveJSON(path string, value any) error {
 		return err
 	}
 	temporary := path + ".tmp"
-	if err := os.WriteFile(temporary, data, 0o644); err != nil {
+	if err := os.WriteFile(temporary, data, 0o600); err != nil {
 		return err
 	}
-	return os.Rename(temporary, path)
+	if err := os.Chmod(temporary, 0o600); err != nil {
+		return err
+	}
+	if err := os.Rename(temporary, path); err != nil {
+		return err
+	}
+	return os.Chmod(path, 0o600)
 }
 
 func quietEnvironment() []string {
@@ -1456,8 +1465,11 @@ func triggerRemote(current Config, repositoryPath, remoteName, remoteURL string)
 }
 
 func ensurePushTriggerFile() {
-	if _, err := os.Stat(triggerPath()); errors.Is(err, os.ErrNotExist) {
-		_ = saveJSON(triggerPath(), PushTrigger{Timestamp: 0})
+	path := triggerPath()
+	if _, err := os.Stat(path); errors.Is(err, os.ErrNotExist) {
+		_ = saveJSON(path, PushTrigger{Timestamp: 0})
+	} else if err == nil {
+		_ = os.Chmod(path, 0o600)
 	}
 }
 

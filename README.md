@@ -47,9 +47,9 @@ gh auth login
 
 You can instead add one or more named GitHub token sources. Fine-grained tokens
 are recommended: select the repositories to monitor and grant **Actions:
-Read-only** repository permission. Classic tokens are also accepted; the
-`repo` and `workflow` scopes cover private repository and workflow status
-access.
+Read-only** repository permission. Classic tokens are supported for
+compatibility, but accessing private repositories requires the broad `repo`
+scope, which includes write access. The `workflow` scope is not required.
 
 ## Install
 
