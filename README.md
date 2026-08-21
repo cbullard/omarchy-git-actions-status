@@ -14,19 +14,31 @@ instances can be connected and monitored at the same time.
 
 ## Features
 
-- Fixed Git Actions Status icon in the Omarchy bar
-- Cyan while checking a source for a new workflow
-- Amber while a workflow is running
-- Green for five minutes after success, or until acknowledged by clicking
-- Red when the most recent monitored workflow failed
-- White while idle; the tooltip reports the current display state rather than
-  the result of the most recent workflow
-- Status, Repos, and Setup tabs
+- Theme-aware fuel-can status indicator in the Omarchy bar
+- Status, Repos, and Setup tabs with mouse and keyboard navigation
 - Simultaneous GitHub CLI, GitHub token, and Forgejo sources
 - Local Git repository discovery, multi-remote matching, and current-branch
   awareness
 - Searchable repository selection across all connected sources
 - Desktop notification when an observed running workflow completes
+- Optional `Super+Space` launcher entry searchable by **GAS** or
+  **Git Actions Status**
+
+## Status indicators
+
+The fuel-can icon in the Omarchy bar changes color to show what GAS is doing:
+
+| Indicator | State | Meaning |
+| --- | --- | --- |
+| <img src="assets/status-indicators/idle.png" alt="Neutral fuel-can icon" width="24" height="24"> | **Idle** | No action is currently being checked or run. |
+| <img src="assets/status-indicators/checking.png" alt="Cyan fuel-can icon" width="24" height="24"> | **Checking** | GAS is refreshing or waiting for a pushed workflow to appear. |
+| <img src="assets/status-indicators/running.png" alt="Amber fuel-can icon" width="24" height="24"> | **Running** | A monitored workflow is in progress. |
+| <img src="assets/status-indicators/passed.png" alt="Theme-accent fuel-can icon" width="24" height="24"> | **Passed** | A workflow succeeded. The accent remains for five minutes or until the bar icon is clicked. |
+| <img src="assets/status-indicators/failed.png" alt="Theme-urgent fuel-can icon" width="24" height="24"> | **Failed** | The most recent monitored workflow failed. |
+
+Idle uses the theme's foreground color, Passed uses its accent, and Failed uses
+its urgent color. Those three colors therefore vary by Omarchy theme; the icons
+above are representative examples.
 
 ## Requirements
 
@@ -36,8 +48,9 @@ instances can be connected and monitored at the same time.
 - `secret-tool` when adding GitHub token or Forgejo sources (provided by
   libsecret on Omarchy)
 
-Selected repositories must have a GitHub Actions workflow before a push can
-progress from the cyan checking state to amber running and a completed state.
+Selected repositories must have a GitHub or Forgejo Actions workflow before a
+push can progress from the cyan checking state to amber running and a completed
+state.
 
 Authenticate GitHub CLI before using the widget:
 
@@ -56,6 +69,8 @@ scope, which includes write access. The `workflow` scope is not required.
 ```sh
 omarchy plugin add https://github.com/cbullard/omarchy-git-actions-status.git --enable
 ```
+
+GAS includes its Linux x86-64 backend, so users do not need to install Go.
 
 If needed, place it on the right side of the bar:
 
@@ -125,35 +140,63 @@ Disabling push monitoring removes only hooks marked as managed by this plugin.
 
 ## Data and security
 
-Omarchy plugins run unsandboxed with the current user's permissions. This
-plugin executes its bundled Go backend, `gh`, `git`, `secret-tool`, and
-Omarchy's native notification command. GitHub CLI authentication remains
-managed by `gh`. User-entered GitHub and Forgejo access tokens are sent to the
-backend over standard input and stored in the desktop Secret Service, not in
-the plugin configuration or process arguments. GitHub token sources connect
-directly to `api.github.com`; they do not alter the active GitHub CLI account.
-TLS certificates are validated normally. The UI warns before saving a
-non-local Forgejo HTTP URL.
+### What GAS can access
 
-Configuration is stored at:
+GAS runs with the same permissions as your signed-in Linux user. It does not
+run as root, but Omarchy plugins are not isolated in a sandbox. Only install
+plugins from sources you trust.
+
+GAS uses its bundled backend together with `gh`, `git`, `secret-tool`, and
+Omarchy's notification command. It reads repository paths, remotes, branches,
+and workflow status. GAS does not upload your source code. A normal Git push
+still sends code only to the remote configured in that repository.
+
+### How credentials are protected
+
+If you connect through GitHub CLI, `gh` continues to manage and protect that
+login. Adding a token-based GitHub connection does not change the account
+currently used by GitHub CLI.
+
+GitHub and Forgejo tokens entered in GAS are passed directly to its backend
+over standard input. They are not placed in process arguments or written to
+the GAS configuration file. Tokens are stored in your desktop keyring through
+the Linux Secret Service.
+
+### What is stored locally
+
+GAS stores non-secret settings such as project folders, source names and
+addresses, watched repositories, and polling options in:
 
 ```text
 ~/.config/omarchy/github-actions.json
 ```
 
-Observed run state used for transition notifications is stored below:
+Access tokens are not stored in this file.
+
+Recent workflow information and local push timestamps are stored in:
 
 ```text
 ~/.local/state/omarchy/github-actions/
 ```
 
-## Go backend
+This state lets GAS recognize changes and decide when to send a notification.
+It does not contain access tokens.
 
-The plugin includes a statically linked Linux x86-64 Go backend, so installing
-the plugin does not require a Go toolchain. Its complete source is included in
-`backend_go.go` and uses only the Go standard library.
+### Network connections
 
-To reproduce the bundled executable:
+Token-based GitHub sources connect directly to `api.github.com`. Forgejo
+sources connect to the server address entered during setup. HTTPS certificates
+are validated normally. GAS warns before saving a non-local Forgejo address
+that uses plain HTTP because its access token would not be protected by TLS.
+Local test servers can use HTTP because their traffic does not leave the
+machine; remote servers should use HTTPS.
+
+## Development
+
+### Rebuilding the backend
+
+The backend source is included in `backend_go.go` and uses only the Go standard
+library. To reproduce the bundled executable:
 
 ```sh
 go test ./...
