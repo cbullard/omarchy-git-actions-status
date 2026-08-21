@@ -60,7 +60,7 @@ access.
 ## Install
 
 ```sh
-omarchy plugin add https://github.com/cbullard/omarchy-github-actions.git --enable
+omarchy plugin add https://github.com/cbullard/omarchy-git-actions-status.git --enable
 ```
 
 If needed, place it on the right side of the bar:
@@ -156,7 +156,7 @@ To reproduce the bundled executable:
 ```sh
 go test ./...
 CGO_ENABLED=0 GOOS=linux GOARCH=amd64 \
-  go build -trimpath -ldflags="-s -w -buildid=" -o backend-go .
+  go build -buildvcs=false -trimpath -ldflags="-s -w -buildid=" -o backend-go .
 ```
 
 ### Local Forgejo integration environment
