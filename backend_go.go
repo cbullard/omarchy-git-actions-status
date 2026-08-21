@@ -582,15 +582,15 @@ func configOutput(current Config) ConfigOutput {
 
 func completionNotificationArgs(item WorkflowRun) []string {
 	urgency := "critical"
-	title := "GitHub Actions failed"
+	title := "GitHub Actions Status: Failed"
 	if item.State == "success" {
 		urgency = "normal"
-		title = "GitHub Actions passed"
+		title = "GitHub Actions Status: Passed"
 	}
 
 	arguments := []string{
 		"notification", "send",
-		"--app-name", "GitHub Actions",
+		"--app-name", "GitHub Actions Status",
 		"--glyph", "\uf841",
 		"--urgency", urgency,
 	}

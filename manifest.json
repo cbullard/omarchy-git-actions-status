@@ -1,11 +1,11 @@
 {
   "schemaVersion": 1,
   "id": "io.github.cbullard.github-actions",
-  "name": "GitHub Actions",
+  "name": "GitHub Actions Status",
   "version": "1.0.0",
   "author": "Craig Bullard",
   "license": "MIT",
-  "description": "Watch GitHub Actions runs from the Omarchy bar.",
+  "description": "Monitor GitHub Actions workflow status from the Omarchy bar.",
   "kinds": [
     "bar-widget"
   ],
@@ -13,7 +13,7 @@
     "barWidget": "BarWidget.qml"
   },
   "barWidget": {
-    "displayName": "GitHub Actions",
+    "displayName": "GitHub Actions Status",
     "description": "Monitor workflow runs for selected GitHub repositories.",
     "category": "Development",
     "allowMultiple": false,

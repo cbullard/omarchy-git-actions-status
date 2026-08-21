@@ -65,9 +65,9 @@ BarWidget {
     fontSize: Style.font.icon
     tooltipText: panelLoader.item
       ? panelLoader.item.checkingActive
-        ? "GitHub Actions: Checking for actions"
-        : "GitHub Actions: " + panelLoader.item.stateLabel(panelLoader.item.overallState)
-      : "GitHub Actions"
+        ? "GitHub Actions Status: Checking for actions"
+        : "GitHub Actions Status: " + panelLoader.item.stateLabel(panelLoader.item.overallState)
+      : "GitHub Actions Status"
 
     onPressed: function(buttonCode) {
       if (!panelLoader.item) return

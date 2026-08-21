@@ -406,7 +406,7 @@ Panel {
 
           Text {
             width: parent.width - refreshButton.width - parent.spacing
-            text: "GitHub Actions"
+            text: "GitHub Actions Status"
             color: root.foreground
             font.family: Style.font.family
             font.pixelSize: Style.font.title

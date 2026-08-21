@@ -60,11 +60,11 @@ func TestCompletionNotificationArgs(t *testing.T) {
 	}
 	want := []string{
 		"notification", "send",
-		"--app-name", "GitHub Actions",
+		"--app-name", "GitHub Actions Status",
 		"--glyph", "\uf841",
 		"--urgency", "normal",
 		"--exec", "xdg-open 'https://github.com/owner/project/actions/runs/123'",
-		"GitHub Actions passed", "owner/project · Deploy",
+		"GitHub Actions Status: Passed", "owner/project · Deploy",
 	}
 	if actual := completionNotificationArgs(item); !reflect.DeepEqual(actual, want) {
 		t.Fatalf("completionNotificationArgs() = %#v, want %#v", actual, want)

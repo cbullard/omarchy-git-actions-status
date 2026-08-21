@@ -1,4 +1,4 @@
-# GitHub Actions for Omarchy
+# GitHub Actions Status for Omarchy
 
 An Omarchy Quattro bar widget for monitoring GitHub Actions across selected
 repositories. It discovers repositories through the authenticated GitHub CLI,
@@ -9,11 +9,11 @@ workflow runs directly on GitHub.
 
 ### Recent workflow status
 
-![GitHub Actions status panel showing a successful workflow](status.png)
+![GitHub Actions Status panel showing a successful workflow](status.png)
 
 ### Repository and monitoring setup
 
-![GitHub Actions setup panel with push-only monitoring](setup.png)
+![GitHub Actions Status setup panel with push-only monitoring](setup.png)
 
 ## Features
 
