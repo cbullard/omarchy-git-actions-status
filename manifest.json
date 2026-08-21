@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "io.github.cbullard.github-actions",
   "name": "Git Actions Status",
-  "version": "1.3.9",
+  "version": "1.3.12",
   "author": "Craig Bullard",
   "license": "MIT",
   "description": "Monitor GitHub and Forgejo Actions workflow status from the Omarchy bar.",

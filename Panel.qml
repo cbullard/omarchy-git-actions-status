@@ -70,7 +70,7 @@ Panel {
   readonly property color urgent: bar ? bar.urgent : Color.urgent
   readonly property color checkingColor: "#22d3ee"
   readonly property color runningColor: "#d29922"
-  readonly property color successColor: "#3fb950"
+  readonly property color successColor: Color.accent
   readonly property bool checkingActive: manualChecking
     || (pushDetectionActive && !pushRunDetected)
   readonly property color stateColor: checkingActive ? checkingColor
@@ -680,10 +680,28 @@ Panel {
     return label + " at " + Qt.formatTime(completedAt, "h:mm AP")
   }
 
-  function recentActionLabel(run) {
-    var repositoryLine = run.repo + (run.branch ? "  ·  " + run.branch : "")
-    var sourceLine = (run.sourceName || "GitHub") + "  ·  " + statusLabel(run)
-    return repositoryLine + "\n" + sourceLine
+  function statusIcon(state) {
+    if (state === "success") return "✓"
+    if (state === "running") return "⟳"
+    if (state === "none" || state === "idle") return "○"
+    if (state === "cancelled") return "–"
+    if (state === "timed_out" || state === "error") return "!"
+    return "✕"
+  }
+
+  function recentActionStatusLabel(run) {
+    var statusLine = statusIcon(run.state) + "  " + statusLabel(run)
+    if (selectedSourceCount() > 1)
+      statusLine += "  ·  " + (run.sourceName || "GitHub")
+    return statusLine
+  }
+
+  function recentActionTooltip(run) {
+    var details = [String(run.repo || "")]
+    if (run.branch) details.push("Branch: " + run.branch)
+    if (run.workflow) details.push("Workflow: " + run.workflow)
+    details.push("Source: " + (run.sourceName || "GitHub"))
+    return details.join("\n")
   }
 
   function runColor(state) {
@@ -1212,15 +1230,16 @@ Panel {
             id: runRepeater
             model: root.runs
 
-            Button {
+            RunStatusButton {
               required property var modelData
               width: statusPage.width
-              leftAlign: true
-              bordered: true
               hasCursor: root.targetHasCursor(this)
-              foreground: root.runColor(modelData.state)
-              text: root.recentActionLabel(modelData)
-              tooltipText: modelData.workflow || ""
+              foreground: root.foreground
+              repository: modelData.repo || ""
+              branch: modelData.branch || ""
+              statusText: root.recentActionStatusLabel(modelData)
+              statusColor: root.runColor(modelData.state)
+              tooltipText: root.recentActionTooltip(modelData)
               onClicked: if (modelData.url) Qt.openUrlExternally(modelData.url)
             }
           }
