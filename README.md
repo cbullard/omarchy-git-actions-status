@@ -5,9 +5,20 @@ repositories. It discovers repositories through the authenticated GitHub CLI,
 can suggest GitHub remotes found below a local project folder, and opens recent
 workflow runs directly on GitHub.
 
+## Screenshots
+
+### Recent workflow status
+
+![GitHub Actions status panel showing a successful workflow](status.png)
+
+### Repository and monitoring setup
+
+![GitHub Actions setup panel with push-only monitoring](setup.png)
+
 ## Features
 
 - Fixed GitHub status icon in the Omarchy bar
+- Cyan while checking GitHub for a new workflow
 - Amber while a workflow is running
 - Green for five minutes after success, or until acknowledged by clicking
 - Red when the most recent monitored workflow failed
@@ -21,6 +32,9 @@ workflow runs directly on GitHub.
 - Omarchy Quattro
 - `gh`, authenticated with access to the repositories being monitored
 - `git`
+
+Selected repositories must have a GitHub Actions workflow before a push can
+progress from the cyan checking state to amber running and a completed state.
 
 Authenticate GitHub CLI before using the widget:
 
@@ -67,10 +81,11 @@ The Setup tab offers three monitoring modes:
   fallback for runs started by collaborators, schedules, or GitHub's website.
 
 Background and active-run polling intervals and the push detection timeout are
-configurable. Push detection uses a managed `pre-push` hook in each selected
-local repository. The plugin never replaces an existing hook; any conflict is
-reported in Setup. Disabling push monitoring removes only hooks marked as
-managed by this plugin.
+configurable. The push detection timeout determines how long the icon remains
+cyan while waiting for GitHub to create a workflow run. Push detection uses a
+managed `pre-push` hook in each selected local repository. The plugin never
+replaces an existing hook; any conflict is reported in Setup. Disabling push
+monitoring removes only hooks marked as managed by this plugin.
 
 ## Data and security
 
