@@ -64,7 +64,9 @@ BarWidget {
     slotSize: Style.bar.statusSlot
     fontSize: Style.font.icon
     tooltipText: panelLoader.item
-      ? "GitHub Actions: " + panelLoader.item.stateLabel(panelLoader.item.overallState)
+      ? panelLoader.item.checkingActive
+        ? "GitHub Actions: Checking for actions"
+        : "GitHub Actions: " + panelLoader.item.stateLabel(panelLoader.item.overallState)
       : "GitHub Actions"
 
     onPressed: function(buttonCode) {

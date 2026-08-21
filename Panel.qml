@@ -33,6 +33,7 @@ Panel {
   property bool triggerWatcherReady: false
   property double lastTriggerTimestamp: 0
   property bool pushDetectionActive: false
+  property bool manualChecking: false
   property bool pushRunDetected: false
   property string pushRepository: ""
   property string pushBaselineId: ""
@@ -40,9 +41,12 @@ Panel {
 
   readonly property color foreground: bar ? bar.foreground : Color.foreground
   readonly property color urgent: bar ? bar.urgent : Color.urgent
+  readonly property color checkingColor: "#22d3ee"
   readonly property color runningColor: "#d29922"
   readonly property color successColor: "#3fb950"
-  readonly property color stateColor: pushDetectionActive ? runningColor
+  readonly property bool checkingActive: manualChecking
+    || (pushDetectionActive && !pushRunDetected)
+  readonly property color stateColor: checkingActive ? checkingColor
     : presentationState === "failure" ? urgent
     : presentationState === "success" ? successColor
     : presentationState === "running" ? runningColor
@@ -88,6 +92,11 @@ Panel {
 
   function refresh() {
     if (!statusProcess.running) statusProcess.running = true
+  }
+
+  function manualRefresh() {
+    manualChecking = true
+    refresh()
   }
 
   function fingerprint(items) {
@@ -213,7 +222,7 @@ Panel {
     if (state === "running") return "Running"
     if (state === "success") return "Passed"
     if (state === "none") return "No runs"
-    if (state === "idle") return "Not configured"
+    if (state === "idle") return "Idle"
     if (state === "cancelled") return "Cancelled"
     if (state === "timed_out") return "Timed out"
     if (state === "error") return "Unavailable"
@@ -309,6 +318,7 @@ Panel {
     }
     stderr: StdioCollector { id: statusError; waitForEnd: true }
     onExited: function(code) {
+      root.manualChecking = false
       if (code !== 0 && root.errorText === "")
         root.errorText = String(statusError.text || "GitHub query failed").trim()
     }
@@ -408,7 +418,7 @@ Panel {
             iconText: "󰑐"
             tooltipText: "Refresh"
             foreground: root.foreground
-            onClicked: root.refresh()
+            onClicked: root.manualRefresh()
           }
         }
 
@@ -453,7 +463,9 @@ Panel {
 
           Text {
             width: parent.width
-            text: root.pushDetectionActive
+            text: root.manualChecking
+              ? "Checking for actions"
+              : root.pushDetectionActive && !root.pushRunDetected
               ? "Checking after push · " + root.pushRepository
               : root.selectedRepos.length === 0
               ? "No repositories are being watched. Open Setup to choose some."
