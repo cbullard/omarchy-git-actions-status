@@ -271,6 +271,12 @@ Panel {
       appendKeyboardTarget(targets, repoPicker)
       for (i = 0; i < selectedRepoRepeater.count; i++) appendKeyboardTarget(targets, selectedRepoRepeater.itemAt(i))
     } else if (currentTab === "setup") {
+      appendKeyboardTarget(targets, rootField)
+      appendKeyboardTarget(targets, browseButton)
+      appendKeyboardTarget(targets, modeDropdown)
+      appendKeyboardTarget(targets, backgroundDropdown)
+      appendKeyboardTarget(targets, activeDropdown)
+      appendKeyboardTarget(targets, timeoutDropdown)
       for (i = 0; i < sourceRepeater.count; i++) {
         var row = sourceRepeater.itemAt(i)
         if (!row || typeof row.keyboardTargets !== "function") continue
@@ -279,13 +285,11 @@ Panel {
       }
       appendKeyboardTarget(targets, addGitHubSourceButton)
       appendKeyboardTarget(targets, addForgejoSourceButton)
+      appendKeyboardTarget(targets, sourceNameField)
+      appendKeyboardTarget(targets, sourceUrlField)
+      appendKeyboardTarget(targets, sourceTokenField)
       appendKeyboardTarget(targets, cancelSourceButton)
       appendKeyboardTarget(targets, saveSourceButton)
-      appendKeyboardTarget(targets, browseButton)
-      appendKeyboardTarget(targets, modeDropdown)
-      appendKeyboardTarget(targets, backgroundDropdown)
-      appendKeyboardTarget(targets, activeDropdown)
-      appendKeyboardTarget(targets, timeoutDropdown)
     }
     return targets
   }
@@ -350,6 +354,58 @@ Panel {
     if (!target) return
     if (typeof target.open === "function") target.open()
     else if (typeof target.clicked === "function") target.clicked()
+    else if (typeof target.forceActiveFocus === "function") target.forceActiveFocus()
+  }
+
+  function activeTextField() {
+    if (sourceNameField.activeFocus) return sourceNameField
+    if (sourceUrlField.activeFocus) return sourceUrlField
+    if (sourceTokenField.activeFocus) return sourceTokenField
+    if (rootField.activeFocus) return rootField
+    return null
+  }
+
+  function focusTextFieldTarget(field, selectContents) {
+    var targets = keyboardTargets()
+    var index = targets.indexOf(field)
+    if (index < 0) return
+    keyboardCursorActive = true
+    focusSection = "content"
+    contentCursorIndex = index
+    ensureTargetVisible(field)
+    if (selectContents) field.selectAll()
+    field.forceActiveFocus()
+  }
+
+  function moveFromTextField(field, direction) {
+    var targets = keyboardTargets()
+    var index = targets.indexOf(field)
+    if (index < 0) return
+    var nextIndex = Math.max(0, Math.min(targets.length - 1, index + direction))
+    keyboardCursorActive = true
+    focusSection = "content"
+    contentCursorIndex = nextIndex
+    var target = targets[nextIndex]
+    ensureTargetVisible(target)
+    if (target === rootField || target === sourceNameField
+        || target === sourceUrlField || target === sourceTokenField)
+      target.forceActiveFocus()
+    else
+      keyCatcher.forceActiveFocus()
+  }
+
+  function handleTextFieldNavigation(event, field) {
+    if (event.key === Qt.Key_Up) {
+      moveFromTextField(field, -1)
+      event.accepted = true
+    } else if (event.key === Qt.Key_Down || event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
+      moveFromTextField(field, 1)
+      event.accepted = true
+    } else if (event.key === Qt.Key_Tab || event.key === Qt.Key_Backtab) {
+      moveFromTextField(field,
+        (event.modifiers & Qt.ShiftModifier) || event.key === Qt.Key_Backtab ? -1 : 1)
+      event.accepted = true
+    }
   }
 
   function keyboardInputBlocked() {
@@ -410,6 +466,7 @@ Panel {
     sourceTokenDraft = ""
     sourceActionError = ""
     sourceEditorOpen = true
+    Qt.callLater(function() { root.focusTextFieldTarget(sourceNameField, false) })
   }
 
   function beginEditSource(source) {
@@ -420,6 +477,7 @@ Panel {
     sourceTokenDraft = ""
     sourceActionError = ""
     sourceEditorOpen = true
+    Qt.callLater(function() { root.focusTextFieldTarget(sourceNameField, true) })
   }
 
   function toggleSourceEdit(source) {
@@ -978,7 +1036,7 @@ Panel {
     contentWidth: panel.fittedContentWidth(Style.space(420))
     contentHeight: root.helpOpen
       ? panel.fittedContentHeight(helpCard.naturalHeight + Style.space(24))
-      : panel.fittedContentHeight(content.implicitHeight + Style.space(24), Style.space(590))
+      : panel.fittedContentHeight(content.implicitHeight + Style.space(24), Style.space(720))
 
     Item {
       id: keyCatcher
@@ -987,7 +1045,13 @@ Panel {
       Keys.priority: Keys.BeforeItem
       Keys.onPressed: function(event) {
         if (event.key === Qt.Key_Escape) {
-          root.dismissFromKeyboard()
+          var focusedField = root.activeTextField()
+          if (focusedField) {
+            root.focusTextFieldTarget(focusedField, false)
+            keyCatcher.forceActiveFocus()
+          } else {
+            root.dismissFromKeyboard()
+          }
           event.accepted = true
           return
         }
@@ -1321,7 +1385,150 @@ Panel {
           spacing: Style.spacing.lg
 
           PanelSectionHeader {
-            text: "SOURCES"
+            text: "LOCAL PROJECT FOLDER"
+            foreground: root.foreground
+          }
+
+          Row {
+            width: parent.width
+            spacing: Style.spacing.md
+
+            TextField {
+              id: rootField
+              width: parent.width - browseButton.width - parent.spacing
+              text: root.projectRoot
+              placeholderText: "~/Code"
+              foreground: root.foreground
+              hasCursor: root.targetHasCursor(this)
+              onEditingFinished: if (text !== root.projectRoot) root.saveRoot(text)
+              Keys.onPressed: function(event) { root.handleTextFieldNavigation(event, rootField) }
+            }
+
+            Button {
+              id: browseButton
+              text: "Browse"
+              bordered: true
+              hasCursor: root.targetHasCursor(this)
+              foreground: root.foreground
+              onClicked: folderPicker.open()
+            }
+          }
+
+          PanelSectionHeader {
+            text: "MONITORING"
+            foreground: root.foreground
+          }
+
+          Dropdown {
+            id: modeDropdown
+            width: parent.width
+            label: "MODE"
+            value: root.monitoringMode
+            options: [
+              { value: "hybrid", label: "On push + scheduled polling" },
+              { value: "push", label: "On push only" },
+              { value: "interval", label: "Scheduled polling only" }
+            ]
+            foreground: root.foreground
+            hasCursor: root.targetHasCursor(this)
+            onChanged: function(value) {
+              root.monitoringMode = value
+              root.saveMonitoring()
+            }
+          }
+
+          Dropdown {
+            id: backgroundDropdown
+            visible: root.monitoringMode !== "push"
+            width: parent.width
+            label: "BACKGROUND POLLING"
+            value: String(root.pollingInterval)
+            options: [
+              { value: "60", label: "Every minute" },
+              { value: "120", label: "Every 2 minutes" },
+              { value: "300", label: "Every 5 minutes" },
+              { value: "600", label: "Every 10 minutes" },
+              { value: "900", label: "Every 15 minutes" },
+              { value: "1800", label: "Every 30 minutes" }
+            ]
+            foreground: root.foreground
+            hasCursor: root.targetHasCursor(this)
+            onChanged: function(value) {
+              root.pollingInterval = Number(value)
+              root.saveMonitoring()
+            }
+          }
+
+          Dropdown {
+            id: activeDropdown
+            width: parent.width
+            label: "ACTIVE ACTION POLLING"
+            value: String(root.activePollingInterval)
+            options: [
+              { value: "5", label: "Every 5 seconds" },
+              { value: "10", label: "Every 10 seconds" },
+              { value: "15", label: "Every 15 seconds" },
+              { value: "30", label: "Every 30 seconds" }
+            ]
+            foreground: root.foreground
+            hasCursor: root.targetHasCursor(this)
+            onChanged: function(value) {
+              root.activePollingInterval = Number(value)
+              root.saveMonitoring()
+            }
+          }
+
+          Dropdown {
+            id: timeoutDropdown
+            visible: root.monitoringMode !== "interval"
+            width: parent.width
+            label: "PUSH DETECTION TIMEOUT"
+            value: String(root.pushDetectionTimeout)
+            options: [
+              { value: "30", label: "30 seconds" },
+              { value: "60", label: "1 minute" },
+              { value: "90", label: "90 seconds" },
+              { value: "120", label: "2 minutes" }
+            ]
+            foreground: root.foreground
+            hasCursor: root.targetHasCursor(this)
+            onChanged: function(value) {
+              root.pushDetectionTimeout = Number(value)
+              root.saveMonitoring()
+            }
+          }
+
+          Text {
+            visible: root.monitoringMode !== "interval"
+            width: parent.width
+            text: {
+              var installed = root.hookStatus.installed || []
+              var conflicts = root.hookStatus.conflicts || []
+              var message = "Push detection enabled for " + installed.length + " local repositories."
+              if (conflicts.length) message += " Existing hooks preserved for: " + conflicts.join(", ")
+              return message
+            }
+            color: root.hookStatus.conflicts && root.hookStatus.conflicts.length ? root.urgent : Qt.darker(root.foreground, 1.3)
+            font.family: Style.font.family
+            font.pixelSize: Style.font.caption
+            wrapMode: Text.WordWrap
+          }
+
+          Item {
+            width: parent.width
+            height: Style.spacing.lg
+
+            Rectangle {
+              anchors.left: parent.left
+              anchors.right: parent.right
+              anchors.verticalCenter: parent.verticalCenter
+              height: 1
+              color: Qt.darker(root.foreground, 1.8)
+            }
+          }
+
+          PanelSectionHeader {
+            text: "CONNECTIONS"
             foreground: root.foreground
           }
 
@@ -1471,7 +1678,9 @@ Panel {
                 ? "Display name, e.g. Work GitHub"
                 : "Display name, e.g. Production Forgejo"
               foreground: root.foreground
+              hasCursor: root.targetHasCursor(this)
               onTextChanged: if (text !== root.sourceNameDraft) root.sourceNameDraft = text
+              Keys.onPressed: function(event) { root.handleTextFieldNavigation(event, sourceNameField) }
             }
 
             TextField {
@@ -1481,7 +1690,9 @@ Panel {
               text: root.sourceUrlDraft
               placeholderText: "https://git.example.com"
               foreground: root.foreground
+              hasCursor: root.targetHasCursor(this)
               onTextChanged: if (text !== root.sourceUrlDraft) root.sourceUrlDraft = text
+              Keys.onPressed: function(event) { root.handleTextFieldNavigation(event, sourceUrlField) }
             }
 
             TextField {
@@ -1491,7 +1702,9 @@ Panel {
               password: true
               placeholderText: root.editingSourceId === "" ? "Access token" : "Access token (leave blank to keep current)"
               foreground: root.foreground
+              hasCursor: root.targetHasCursor(this)
               onTextChanged: if (text !== root.sourceTokenDraft) root.sourceTokenDraft = text
+              Keys.onPressed: function(event) { root.handleTextFieldNavigation(event, sourceTokenField) }
             }
 
             Text {
@@ -1553,147 +1766,6 @@ Panel {
                 onClicked: root.saveSource()
               }
             }
-          }
-
-          Item {
-            width: parent.width
-            height: Style.spacing.lg
-
-            Rectangle {
-              anchors.left: parent.left
-              anchors.right: parent.right
-              anchors.verticalCenter: parent.verticalCenter
-              height: 1
-              color: Qt.darker(root.foreground, 1.8)
-            }
-          }
-
-          PanelSectionHeader {
-            text: "LOCAL PROJECT FOLDER"
-            foreground: root.foreground
-          }
-
-          Row {
-            width: parent.width
-            spacing: Style.spacing.md
-
-            TextField {
-              id: rootField
-              width: parent.width - browseButton.width - parent.spacing
-              text: root.projectRoot
-              placeholderText: "~/Code"
-              foreground: root.foreground
-              onEditingFinished: if (text !== root.projectRoot) root.saveRoot(text)
-            }
-
-            Button {
-              id: browseButton
-              text: "Browse"
-              bordered: true
-              hasCursor: root.targetHasCursor(this)
-              foreground: root.foreground
-              onClicked: folderPicker.open()
-            }
-          }
-
-          PanelSectionHeader {
-            text: "MONITORING"
-            foreground: root.foreground
-          }
-
-          Dropdown {
-            id: modeDropdown
-            width: parent.width
-            label: "MODE"
-            value: root.monitoringMode
-            options: [
-              { value: "hybrid", label: "On push + scheduled polling" },
-              { value: "push", label: "On push only" },
-              { value: "interval", label: "Scheduled polling only" }
-            ]
-            foreground: root.foreground
-            hasCursor: root.targetHasCursor(this)
-            onChanged: function(value) {
-              root.monitoringMode = value
-              root.saveMonitoring()
-            }
-          }
-
-          Dropdown {
-            id: backgroundDropdown
-            visible: root.monitoringMode !== "push"
-            width: parent.width
-            label: "BACKGROUND POLLING"
-            value: String(root.pollingInterval)
-            options: [
-              { value: "60", label: "Every minute" },
-              { value: "120", label: "Every 2 minutes" },
-              { value: "300", label: "Every 5 minutes" },
-              { value: "600", label: "Every 10 minutes" },
-              { value: "900", label: "Every 15 minutes" },
-              { value: "1800", label: "Every 30 minutes" }
-            ]
-            foreground: root.foreground
-            hasCursor: root.targetHasCursor(this)
-            onChanged: function(value) {
-              root.pollingInterval = Number(value)
-              root.saveMonitoring()
-            }
-          }
-
-          Dropdown {
-            id: activeDropdown
-            width: parent.width
-            label: "ACTIVE ACTION POLLING"
-            value: String(root.activePollingInterval)
-            options: [
-              { value: "5", label: "Every 5 seconds" },
-              { value: "10", label: "Every 10 seconds" },
-              { value: "15", label: "Every 15 seconds" },
-              { value: "30", label: "Every 30 seconds" }
-            ]
-            foreground: root.foreground
-            hasCursor: root.targetHasCursor(this)
-            onChanged: function(value) {
-              root.activePollingInterval = Number(value)
-              root.saveMonitoring()
-            }
-          }
-
-          Dropdown {
-            id: timeoutDropdown
-            visible: root.monitoringMode !== "interval"
-            width: parent.width
-            label: "PUSH DETECTION TIMEOUT"
-            value: String(root.pushDetectionTimeout)
-            options: [
-              { value: "30", label: "30 seconds" },
-              { value: "60", label: "1 minute" },
-              { value: "90", label: "90 seconds" },
-              { value: "120", label: "2 minutes" }
-            ]
-            foreground: root.foreground
-            hasCursor: root.targetHasCursor(this)
-            onChanged: function(value) {
-              root.pushDetectionTimeout = Number(value)
-              root.saveMonitoring()
-            }
-          }
-
-          Text {
-            visible: root.monitoringMode !== "interval"
-            width: parent.width
-            text: {
-              var installed = root.hookStatus.installed || []
-              var conflicts = root.hookStatus.conflicts || []
-              var message = "Push detection enabled for " + installed.length + " local repositories."
-              if (conflicts.length) message += " Existing hooks preserved for: " + conflicts.join(", ")
-              return message
-            }
-            color: root.hookStatus.conflicts && root.hookStatus.conflicts.length ? root.urgent : Qt.darker(root.foreground, 1.3)
-            font.family: Style.font.family
-            font.pixelSize: Style.font.caption
-            wrapMode: Text.WordWrap
           }
         }
         }

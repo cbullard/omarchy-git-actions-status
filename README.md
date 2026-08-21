@@ -72,11 +72,19 @@ source has its own name, repository list, and keyring entry, so personal, work,
 and automation accounts can be connected at the same time.
 
 The optional `GAS.desktop` launcher entry opens the panel directly and is
-searchable by **GAS** or **Git Actions Status**. Once installed in
-`~/.local/share/applications` with the bundled `gas` command available on the
-user's `PATH`, it calls the plugin's shell IPC endpoint without opening a
-separate application window. The same `gas` command opens the panel from a
-terminal.
+searchable by **GAS** or **Git Actions Status**. Install the launcher command,
+desktop entry, and icon from the plugin directory:
+
+```sh
+plugin_dir="$HOME/.config/omarchy/plugins/io.github.cbullard.github-actions"
+install -Dm755 "$plugin_dir/gas" "$HOME/.local/bin/gas"
+install -Dm644 "$plugin_dir/GAS.desktop" "$HOME/.local/share/applications/GAS.desktop"
+install -Dm644 "$plugin_dir/assets/gas-icon.png" \
+  "$HOME/.local/share/icons/hicolor/512x512/apps/io.github.cbullard.github-actions.png"
+```
+
+It calls the plugin's shell IPC endpoint without opening a separate application
+window. The same `gas` command opens the panel from a terminal.
 
 Use **Add Forgejo source** to connect a local or remote Forgejo instance with
 its base URL and an access token. Forgejo URLs are not fixed to the bundled
