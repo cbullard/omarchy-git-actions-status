@@ -8,15 +8,9 @@ An Omarchy Quattro bar widget for monitoring GitHub Actions and Forgejo Actions
 across selected repositories. GitHub and any number of self-hosted Forgejo
 instances can be connected and monitored at the same time.
 
-## Screenshots
+## Screenshot
 
-### Recent workflow status
-
-![Git Actions Status panel showing a successful workflow](status.png)
-
-### Repository and monitoring setup
-
-![Git Actions Status setup panel with push-only monitoring](setup.png)
+![GAS status panel monitoring successful GitHub and Forgejo workflows](gas-app.png)
 
 ## Features
 
