@@ -13,6 +13,7 @@ import (
 	"net/url"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"regexp"
 	"sort"
@@ -105,24 +106,34 @@ type WorkflowRun struct {
 	Error      string `json:"error,omitempty"`
 }
 
-type forgejoWorkflowRun struct {
-	ID         int64  `json:"id"`
-	Title      string `json:"title"`
-	WorkflowID string `json:"workflow_id"`
-	PrettyRef  string `json:"prettyref"`
-	Status     string `json:"status"`
-	Started    string `json:"started"`
-	Stopped    string `json:"stopped"`
-	Created    string `json:"created"`
-	Updated    string `json:"updated"`
-	HTMLURL    string `json:"html_url"`
+type hostedActionsWorkflowRun struct {
+	ID           int64  `json:"id"`
+	Title        string `json:"title"`
+	DisplayTitle string `json:"display_title"`
+	WorkflowID   string `json:"workflow_id"`
+	Name         string `json:"name"`
+	Path         string `json:"path"`
+	PrettyRef    string `json:"prettyref"`
+	HeadBranch   string `json:"head_branch"`
+	Status       string `json:"status"`
+	Conclusion   string `json:"conclusion"`
+	Started      string `json:"started"`
+	StartedAt    string `json:"started_at"`
+	Stopped      string `json:"stopped"`
+	CompletedAt  string `json:"completed_at"`
+	Created      string `json:"created"`
+	CreatedAt    string `json:"created_at"`
+	Updated      string `json:"updated"`
+	UpdatedAt    string `json:"updated_at"`
+	HTMLURL      string `json:"html_url"`
+	URL          string `json:"url"`
 }
 
-type forgejoRunsResponse struct {
-	Runs []forgejoWorkflowRun `json:"workflow_runs"`
+type hostedActionsRunsResponse struct {
+	Runs []hostedActionsWorkflowRun `json:"workflow_runs"`
 }
 
-type forgejoUser struct {
+type hostedGitUser struct {
 	Login    string `json:"login"`
 	Username string `json:"username"`
 }
@@ -386,7 +397,7 @@ func remoteLocation(remote string) (string, string) {
 	return "", ""
 }
 
-func forgejoName(source Source, remote string) string {
+func hostedGitName(source Source, remote string) string {
 	base, err := url.Parse(source.BaseURL)
 	if err != nil || base.Hostname() == "" {
 		return ""
@@ -418,10 +429,10 @@ func repositoryIDsForRemote(current Config, remote string) []string {
 		}
 	}
 	for _, source := range current.Sources {
-		if source.Type != "forgejo" {
+		if source.Type != "forgejo" && source.Type != "gitea" {
 			continue
 		}
-		if name := forgejoName(source, remote); name != "" {
+		if name := hostedGitName(source, remote); name != "" {
 			result = append(result, repositoryID(source.ID, name))
 		}
 	}
@@ -660,13 +671,21 @@ func clearSourceToken(sourceID string) {
 		"application", "io.github.cbullard.github-actions", "source", sourceID)
 }
 
-func forgejoURL(source Source, path string) (string, error) {
+func sourceTypeLabel(sourceType string) string {
+	if sourceType == "gitea" {
+		return "Gitea"
+	}
+	return "Forgejo"
+}
+
+func hostedActionsURL(source Source, path string) (string, error) {
+	provider := sourceTypeLabel(source.Type)
 	base, err := url.Parse(strings.TrimRight(source.BaseURL, "/"))
 	if err != nil || base.Scheme == "" || base.Host == "" {
-		return "", errors.New("Forgejo instance URL must be an absolute HTTP or HTTPS URL")
+		return "", fmt.Errorf("%s instance URL must be an absolute HTTP or HTTPS URL", provider)
 	}
 	if base.Scheme != "http" && base.Scheme != "https" {
-		return "", errors.New("Forgejo instance URL must use HTTP or HTTPS")
+		return "", fmt.Errorf("%s instance URL must use HTTP or HTTPS", provider)
 	}
 	relative, err := url.Parse(strings.TrimLeft(path, "/"))
 	if err != nil {
@@ -678,8 +697,8 @@ func forgejoURL(source Source, path string) (string, error) {
 	return base.String(), nil
 }
 
-func forgejoRequest(source Source, token, path string, target any) error {
-	requestURL, err := forgejoURL(source, path)
+func hostedActionsRequest(source Source, token, path string, target any) error {
+	requestURL, err := hostedActionsURL(source, path)
 	if err != nil {
 		return err
 	}
@@ -702,12 +721,12 @@ func forgejoRequest(source Source, token, path string, target any) error {
 		if message == "" {
 			message = response.Status
 		}
-		return fmt.Errorf("Forgejo request failed: %s", message)
+		return fmt.Errorf("%s request failed: %s", sourceTypeLabel(source.Type), message)
 	}
 	return json.NewDecoder(io.LimitReader(response.Body, 8<<20)).Decode(target)
 }
 
-func forgejoAccessibleRepositories(source Source) ([]RemoteRepo, error) {
+func hostedActionsAccessibleRepositories(source Source) ([]RemoteRepo, error) {
 	token, err := lookupSourceToken(source.ID)
 	if err != nil {
 		return nil, err
@@ -716,7 +735,7 @@ func forgejoAccessibleRepositories(source Source) ([]RemoteRepo, error) {
 	for page := 1; page <= 20; page++ {
 		var items []RemoteRepo
 		path := fmt.Sprintf("user/repos?limit=50&page=%d", page)
-		if err := forgejoRequest(source, token, path, &items); err != nil {
+		if err := hostedActionsRequest(source, token, path, &items); err != nil {
 			return nil, err
 		}
 		for _, repository := range items {
@@ -738,8 +757,8 @@ func repositoriesForSource(source Source) ([]RemoteRepo, error) {
 			return githubTokenAccessibleRepositories(source)
 		}
 		return githubAccessibleRepositories()
-	case "forgejo":
-		return forgejoAccessibleRepositories(source)
+	case "forgejo", "gitea":
+		return hostedActionsAccessibleRepositories(source)
 	default:
 		return nil, fmt.Errorf("unsupported source type: %s", source.Type)
 	}
@@ -778,7 +797,7 @@ func testSource(source Source, token string) SourceStatus {
 		result.User = strings.TrimSpace(stdout)
 		return result
 	}
-	if source.Type != "forgejo" {
+	if source.Type != "forgejo" && source.Type != "gitea" {
 		result.Error = "Unsupported source type"
 		return result
 	}
@@ -790,8 +809,8 @@ func testSource(source Source, token string) SourceStatus {
 			return result
 		}
 	}
-	var user forgejoUser
-	if err := forgejoRequest(source, token, "user", &user); err != nil {
+	var user hostedGitUser
+	if err := hostedActionsRequest(source, token, "user", &user); err != nil {
 		result.Error = err.Error()
 		return result
 	}
@@ -817,16 +836,17 @@ func sourceStatuses(current Config) []SourceStatus {
 	return statuses
 }
 
-func normalizeSourceURL(value string) (string, error) {
+func normalizeHostedSourceURL(sourceType, value string) (string, error) {
+	provider := sourceTypeLabel(sourceType)
 	parsed, err := url.Parse(strings.TrimSpace(value))
 	if err != nil || parsed.Scheme == "" || parsed.Host == "" {
-		return "", errors.New("Forgejo instance URL must be an absolute HTTP or HTTPS URL")
+		return "", fmt.Errorf("%s instance URL must be an absolute HTTP or HTTPS URL", provider)
 	}
 	if parsed.Scheme != "http" && parsed.Scheme != "https" {
-		return "", errors.New("Forgejo instance URL must use HTTP or HTTPS")
+		return "", fmt.Errorf("%s instance URL must use HTTP or HTTPS", provider)
 	}
 	if parsed.User != nil || parsed.RawQuery != "" || parsed.Fragment != "" {
-		return "", errors.New("Forgejo instance URL cannot contain credentials, a query, or a fragment")
+		return "", fmt.Errorf("%s instance URL cannot contain credentials, a query, or a fragment", provider)
 	}
 	parsed.Path = strings.TrimRight(parsed.Path, "/")
 	return parsed.String(), nil
@@ -853,28 +873,32 @@ func sourceSlug(prefix, value string) string {
 	return prefix + "-" + result
 }
 
-func saveForgejoSource(current *Config, sourceID, name, baseURL, token string) (SourceStatus, error) {
+func saveHostedActionsSource(current *Config, sourceType, sourceID, name, baseURL, token string) (SourceStatus, error) {
+	if sourceType != "forgejo" && sourceType != "gitea" {
+		return SourceStatus{}, errors.New("Unsupported hosted Actions source type")
+	}
+	provider := sourceTypeLabel(sourceType)
 	name = strings.TrimSpace(name)
 	if name == "" {
 		return SourceStatus{}, errors.New("Source name is required")
 	}
-	normalizedURL, err := normalizeSourceURL(baseURL)
+	normalizedURL, err := normalizeHostedSourceURL(sourceType, baseURL)
 	if err != nil {
 		return SourceStatus{}, err
 	}
 	index := -1
 	if sourceID != "" {
 		for candidate := range current.Sources {
-			if current.Sources[candidate].ID == sourceID && current.Sources[candidate].Type == "forgejo" {
+			if current.Sources[candidate].ID == sourceID && current.Sources[candidate].Type == sourceType {
 				index = candidate
 				break
 			}
 		}
 		if index < 0 {
-			return SourceStatus{}, errors.New("Forgejo source was not found")
+			return SourceStatus{}, fmt.Errorf("%s source was not found", provider)
 		}
 	} else {
-		baseID := sourceSlug("forgejo", name)
+		baseID := sourceSlug(sourceType, name)
 		sourceID = baseID
 		for suffix := 2; ; suffix++ {
 			if _, exists := sourceByID(*current, sourceID); !exists {
@@ -883,7 +907,7 @@ func saveForgejoSource(current *Config, sourceID, name, baseURL, token string) (
 			sourceID = fmt.Sprintf("%s-%d", baseID, suffix)
 		}
 	}
-	source := Source{ID: sourceID, Type: "forgejo", Name: name, BaseURL: normalizedURL}
+	source := Source{ID: sourceID, Type: sourceType, Name: name, BaseURL: normalizedURL}
 	if strings.TrimSpace(token) == "" {
 		token, err = lookupSourceToken(sourceID)
 		if err != nil {
@@ -1205,13 +1229,22 @@ func githubTokenLatestRun(source Source, repoID, repository, localPath string) W
 	return githubTokenLatestRunWithToken(source, repoID, repository, localPath, token)
 }
 
-func forgejoRunState(status string) string {
+func hostedActionsRunState(status, conclusion string) string {
+	status = strings.ToLower(strings.TrimSpace(status))
+	conclusion = strings.ToLower(strings.TrimSpace(conclusion))
+	if status == "completed" && conclusion != "" {
+		status = conclusion
+	} else if status == "" && conclusion != "" {
+		status = conclusion
+	}
 	switch status {
-	case "waiting", "queued", "blocked", "running":
+	case "waiting", "queued", "pending", "blocked", "running", "in_progress", "requested":
 		return "running"
 	case "success":
 		return "success"
-	case "failure", "cancelled", "skipped", "timed_out", "action_required", "startup_failure":
+	case "canceled":
+		return "cancelled"
+	case "failure", "cancelled", "skipped", "timed_out", "action_required", "startup_failure", "completed":
 		return status
 	case "":
 		return "none"
@@ -1220,7 +1253,47 @@ func forgejoRunState(status string) string {
 	}
 }
 
-func forgejoLatestRun(source Source, repoID, repository, localPath string) WorkflowRun {
+func hostedActionsRunBranch(item hostedActionsWorkflowRun) string {
+	if item.HeadBranch != "" {
+		return item.HeadBranch
+	}
+	return item.PrettyRef
+}
+
+func hostedActionsRunUpdatedAt(item hostedActionsWorkflowRun) string {
+	for _, value := range []string{
+		item.UpdatedAt, item.Updated, item.CompletedAt, item.Stopped,
+		item.StartedAt, item.Started, item.CreatedAt, item.Created,
+	} {
+		value = strings.TrimSpace(value)
+		if value == "" {
+			continue
+		}
+		if parsed, err := time.Parse(time.RFC3339, value); err == nil && parsed.Unix() <= 0 {
+			continue
+		}
+		return value
+	}
+	return ""
+}
+
+func hostedActionsRunWorkflow(item hostedActionsWorkflowRun) string {
+	workflow := item.Name
+	if workflow == "" {
+		workflow = item.WorkflowID
+	}
+	if workflow == "" {
+		workflowPath := strings.SplitN(item.Path, "@", 2)[0]
+		workflow = path.Base(workflowPath)
+	}
+	workflow = strings.TrimSuffix(strings.TrimSuffix(workflow, ".yaml"), ".yml")
+	if workflow == "" || workflow == "." {
+		return "Workflow"
+	}
+	return workflow
+}
+
+func hostedActionsLatestRun(source Source, repoID, repository, localPath string) WorkflowRun {
 	branch := currentBranch(localPath)
 	token, err := lookupSourceToken(source.ID)
 	if err != nil {
@@ -1233,15 +1306,15 @@ func forgejoLatestRun(source Source, repoID, repository, localPath string) Workf
 			State: "error", Error: "Repository must use owner/name format", Branch: branch}
 	}
 	path := fmt.Sprintf("repos/%s/%s/actions/runs?limit=20", url.PathEscape(parts[0]), url.PathEscape(parts[1]))
-	var response forgejoRunsResponse
-	if err := forgejoRequest(source, token, path, &response); err != nil {
+	var response hostedActionsRunsResponse
+	if err := hostedActionsRequest(source, token, path, &response); err != nil {
 		return WorkflowRun{RepoID: repoID, Repo: repository, SourceID: source.ID, SourceName: source.Name,
 			State: "error", Error: err.Error(), Branch: branch}
 	}
 	if branch != "" {
 		filtered := response.Runs[:0]
 		for _, run := range response.Runs {
-			if run.PrettyRef == branch {
+			if hostedActionsRunBranch(run) == branch {
 				filtered = append(filtered, run)
 			}
 		}
@@ -1252,35 +1325,35 @@ func forgejoLatestRun(source Source, repoID, repository, localPath string) Workf
 			State: "none", Branch: branch}
 	}
 	sort.SliceStable(response.Runs, func(left, right int) bool {
-		if response.Runs[left].Updated != response.Runs[right].Updated {
-			return response.Runs[left].Updated > response.Runs[right].Updated
+		if response.Runs[left].ID != response.Runs[right].ID {
+			return response.Runs[left].ID > response.Runs[right].ID
 		}
-		return response.Runs[left].ID > response.Runs[right].ID
+		leftUpdated := hostedActionsRunUpdatedAt(response.Runs[left])
+		rightUpdated := hostedActionsRunUpdatedAt(response.Runs[right])
+		return leftUpdated > rightUpdated
 	})
 	item := response.Runs[0]
-	if item.PrettyRef != "" {
-		branch = item.PrettyRef
+	if runBranch := hostedActionsRunBranch(item); runBranch != "" {
+		branch = runBranch
 	}
-	workflow := strings.TrimSuffix(strings.TrimSuffix(item.WorkflowID, ".yaml"), ".yml")
-	if workflow == "" {
-		workflow = "Workflow"
+	title := item.DisplayTitle
+	if title == "" {
+		title = item.Title
 	}
-	updatedAt := item.Updated
-	if updatedAt == "" {
-		updatedAt = item.Stopped
+	runURL := item.HTMLURL
+	if runURL == "" {
+		runURL = item.URL
 	}
-	if updatedAt == "" {
-		updatedAt = item.Created
-	}
-	state := forgejoRunState(item.Status)
-	conclusion := ""
-	if state != "running" && state != "none" {
+	state := hostedActionsRunState(item.Status, item.Conclusion)
+	conclusion := item.Conclusion
+	if conclusion == "" && state != "running" && state != "none" {
 		conclusion = item.Status
 	}
 	return WorkflowRun{
 		RepoID: repoID, Repo: repository, SourceID: source.ID, SourceName: source.Name,
 		ID: item.ID, State: state, Status: item.Status, Conclusion: conclusion,
-		Workflow: workflow, Branch: branch, Title: item.Title, URL: item.HTMLURL, UpdatedAt: updatedAt,
+		Workflow: hostedActionsRunWorkflow(item), Branch: branch, Title: title,
+		URL: runURL, UpdatedAt: hostedActionsRunUpdatedAt(item),
 	}
 }
 
@@ -1297,8 +1370,8 @@ func latestRun(current Config, repoID, localPath string) WorkflowRun {
 			return githubTokenLatestRun(source, repoID, repository, localPath)
 		}
 		return githubLatestRun(source, repoID, repository, localPath)
-	case "forgejo":
-		return forgejoLatestRun(source, repoID, repository, localPath)
+	case "forgejo", "gitea":
+		return hostedActionsLatestRun(source, repoID, repository, localPath)
 	default:
 		return WorkflowRun{RepoID: repoID, Repo: repository, SourceID: sourceID, SourceName: source.Name,
 			State: "error", Error: "Unsupported source type"}
@@ -1628,7 +1701,20 @@ func execute(arguments []string) error {
 		if err != nil {
 			return err
 		}
-		status, err := saveForgejoSource(&current, arguments[1], arguments[2], arguments[3], token)
+		status, err := saveHostedActionsSource(&current, "forgejo", arguments[1], arguments[2], arguments[3], token)
+		if err != nil {
+			return err
+		}
+		return printJSON(status)
+	case "save-gitea-source":
+		if len(arguments) < 4 {
+			return errors.New("source id, name, and instance URL are required")
+		}
+		token, err := readSecret(os.Stdin)
+		if err != nil {
+			return err
+		}
+		status, err := saveHostedActionsSource(&current, "gitea", arguments[1], arguments[2], arguments[3], token)
 		if err != nil {
 			return err
 		}

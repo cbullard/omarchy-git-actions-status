@@ -1,0 +1,62 @@
+name: omarchy-github-actions-gitea
+
+services:
+  gitea:
+    image: docker.gitea.com/gitea:1.27.2
+    environment:
+      USER_UID: "1000"
+      USER_GID: "1000"
+      GITEA____APP_NAME: Gitea Local Integration
+      GITEA__database__DB_TYPE: sqlite3
+      GITEA__server__DOMAIN: gitea.localhost
+      GITEA__server__ROOT_URL: http://gitea.localhost:3100/
+      GITEA__server__HTTP_PORT: "3100"
+      GITEA__server__SSH_DOMAIN: gitea.localhost
+      GITEA__server__SSH_PORT: "2223"
+      GITEA__service__DISABLE_REGISTRATION: "true"
+      GITEA__security__INSTALL_LOCK: "true"
+      GITEA__actions__ENABLED: "true"
+    networks:
+      gitea:
+        aliases:
+          - gitea.localhost
+    ports:
+      - 127.0.0.1:3100:3100
+      - "[::1]:3100:3100"
+      - 127.0.0.1:2223:22
+      - "[::1]:2223:22"
+    volumes:
+      - gitea-data:/data
+    healthcheck:
+      test: [CMD, wget, --quiet, --spider, http://localhost:3100/api/healthz]
+      interval: 2s
+      timeout: 2s
+      retries: 60
+    restart: unless-stopped
+
+  runner:
+    image: docker.io/gitea/runner:3
+    depends_on:
+      gitea:
+        condition: service_healthy
+        restart: true
+    environment:
+      CONFIG_FILE: /config.yaml
+      GITEA_INSTANCE_URL: http://gitea.localhost:3100/
+      GITEA_RUNNER_REGISTRATION_TOKEN: "${GITEA_RUNNER_REGISTRATION_TOKEN}"
+      GITEA_RUNNER_NAME: local-runner
+      GITEA_RUNNER_LABELS: docker:docker://docker.io/library/node:22-bookworm,ubuntu-latest:docker://docker.io/library/node:22-bookworm
+    networks:
+      - gitea
+    volumes:
+      - ./runner-config.yml:/config.yaml:ro
+      - ./state/runner:/data
+      - /var/run/docker.sock:/var/run/docker.sock
+    restart: unless-stopped
+
+networks:
+  gitea:
+    name: omarchy-github-actions-gitea
+
+volumes:
+  gitea-data:

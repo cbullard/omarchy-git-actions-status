@@ -4,7 +4,7 @@ Working notes for extending Git Actions Status to additional Git hosting
 providers. Do not add credentials, access tokens, private hostnames, or other
 infrastructure secrets to this file.
 
-## Forgejo and Gitea
+## Forgejo
 
 - [x] Develop and test first against the reproducible local Forgejo environment in
   `test/forgejo`.
@@ -25,6 +25,28 @@ infrastructure secrets to this file.
 - [ ] Test push discovery, scheduled polling, manual refresh, notifications, run
   links, reinstall, and safe removal against the self-hosted provider.
 - Validate the finished provider against a VPS-hosted instance before release.
+
+## Gitea
+
+- [x] Add Gitea as a distinct source type while sharing compatible repository,
+  authentication, remote-matching, and workflow-run mechanics with Forgejo.
+- [x] Support both Gitea's current workflow-run fields and Forgejo's response
+  fields without changing the normalized GAS status model.
+- [x] Add Gitea source creation, editing, testing, removal, and token storage to
+  Setup.
+- [x] Add a reproducible loopback-only Gitea and Gitea Runner environment in
+  `test/gitea`.
+- [x] Run a pushed Gitea Actions smoke workflow and verify repository discovery,
+  normalized status, run links, and persisted server and runner state.
+- [x] Verify the complete panel flow, push-trigger detection, scheduled polling,
+  notifications, and safe source removal with Gitea selected in GAS.
+- [ ] Validate against an independently hosted Gitea instance before release.
+
+## GitLab
+
+- [ ] Develop GitLab support on a separate branch after Gitea validation.
+- [ ] Introduce a GitLab pipeline adapter for GitLab.com and self-managed
+  instances without exposing provider-specific terminology in the shared model.
 
 ## Documentation and release
 

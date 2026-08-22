@@ -2,10 +2,10 @@
   "schemaVersion": 1,
   "id": "io.github.cbullard.github-actions",
   "name": "Git Actions Status",
-  "version": "1.3.17",
+  "version": "1.4.0",
   "author": "Craig Bullard",
   "license": "MIT",
-  "description": "Monitor GitHub and Forgejo Actions workflow status from the Omarchy bar.",
+  "description": "Monitor GitHub, Forgejo, and Gitea Actions workflow status from the Omarchy bar.",
   "kinds": [
     "bar-widget"
   ],
@@ -14,7 +14,7 @@
   },
   "barWidget": {
     "displayName": "Git Actions Status",
-    "description": "Monitor workflow runs across GitHub and Forgejo sources.",
+    "description": "Monitor workflow runs across GitHub, Forgejo, and Gitea sources.",
     "category": "Development",
     "allowMultiple": false,
     "defaultSection": "right"

@@ -4,19 +4,20 @@
 
 # Git Actions Status for Omarchy
 
-An Omarchy Quattro bar widget for monitoring GitHub Actions and Forgejo Actions
-across selected repositories. GitHub and any number of self-hosted Forgejo
-instances can be connected and monitored at the same time.
+An Omarchy Quattro bar widget for monitoring GitHub Actions, Forgejo Actions,
+and Gitea Actions across selected repositories. GitHub and any number of
+self-hosted Forgejo or Gitea instances can be connected and monitored at the
+same time.
 
 ## Screenshot
 
-![GAS status panel monitoring successful GitHub and Forgejo workflows](gas-app.png)
+![GAS status panel monitoring successful workflow runs](gas-app.png)
 
 ## Features
 
 - Theme-aware fuel-can status indicator in the Omarchy bar
 - Status, Repos, and Setup tabs with mouse and keyboard navigation
-- Simultaneous GitHub CLI, GitHub token, and Forgejo sources
+- Simultaneous GitHub CLI, GitHub token, Forgejo, and Gitea sources
 - Local Git repository discovery, multi-remote matching, and current-branch
   awareness
 - Searchable repository selection across all connected sources
@@ -45,12 +46,11 @@ remains readable. Theme-dependent colors may differ from the examples above.
 - Omarchy Quattro
 - `gh`, when using the built-in GitHub CLI source
 - `git`
-- `secret-tool` when adding GitHub token or Forgejo sources (provided by
+- `secret-tool` when adding token, Forgejo, or Gitea sources (provided by
   libsecret on Omarchy)
 
-Selected repositories must have a GitHub or Forgejo Actions workflow before a
-push can progress from the cyan checking state to amber running and a completed
-state.
+Selected repositories must have an Actions workflow before a push can progress
+from the cyan checking state to amber running and a completed state.
 
 ## Authentication
 
@@ -65,6 +65,9 @@ are recommended: select the repositories to monitor and grant **Actions:
 Read-only** repository permission. Classic tokens are supported for
 compatibility, but accessing private repositories requires the broad `repo`
 scope, which includes write access. The `workflow` scope is not required.
+
+Forgejo and Gitea sources use an access token for their instance. GAS stores it
+in the desktop keyring and uses it only to read repositories and workflow runs.
 
 ## Install
 
@@ -107,16 +110,17 @@ installed launcher files have changed.
 
 1. Open the fuel-can icon and select **Setup**. Optionally install the launcher,
    choose a local project folder, select a monitoring option, and add any
-   GitHub token or Forgejo sources. An authenticated GitHub CLI account is
-   available automatically.
+   GitHub token, Forgejo, or Gitea sources. An authenticated GitHub CLI account
+   is available automatically.
 2. Open **Repos** and select the repositories to monitor.
 3. Open **Status** to view workflow runs. Select a run to open it on GitHub or
-   Forgejo.
+   Forgejo, or Gitea.
 
-GAS can monitor GitHub and Forgejo sources together, including multiple GitHub
-accounts. Repositories with the same `owner/name` remain separate when they
-come from different sources. Local repositories show the checked-out branch;
-remote-only repositories show their latest run.
+GAS can monitor GitHub, Forgejo, and Gitea sources together, including multiple
+GitHub accounts and self-hosted instances. Repositories with the same
+`owner/name` remain separate when they come from different sources. Local
+repositories show the checked-out branch; remote-only repositories show their
+latest run.
 
 Open **?** in the panel for keyboard shortcuts. Right-click the bar icon to
 refresh without opening GAS.
@@ -133,9 +137,9 @@ Choose a monitoring option in **Setup**:
 
 Polling intervals and the push detection timeout are configurable. On-push
 monitoring uses a managed Git `pre-push` hook and follows the remote you push
-to, so repositories with GitHub and Forgejo remotes can monitor both. GAS never
-replaces an existing hook; Setup reports conflicts. Disabling push monitoring
-removes only hooks created by GAS.
+to, so repositories with remotes on different providers can monitor each one.
+GAS never replaces an existing hook; Setup reports conflicts. Disabling push
+monitoring removes only hooks created by GAS.
 
 ## Data and security
 
@@ -156,10 +160,10 @@ If you connect through GitHub CLI, `gh` continues to manage and protect that
 login. Adding a token-based GitHub connection does not change the account
 currently used by GitHub CLI.
 
-GitHub and Forgejo tokens entered in GAS are passed directly to its backend
-over standard input. They are not placed in process arguments or written to
-the GAS configuration file. Tokens are stored in your desktop keyring through
-the Linux Secret Service.
+GitHub, Forgejo, and Gitea tokens entered in GAS are passed directly to its
+backend over standard input. They are not placed in process arguments or
+written to the GAS configuration file. Tokens are stored in your desktop
+keyring through the Linux Secret Service.
 
 ### What is stored locally
 
@@ -183,9 +187,9 @@ It does not contain access tokens.
 
 ### Network connections
 
-Token-based GitHub sources connect directly to `api.github.com`. Forgejo
-sources connect to the server address entered during setup. HTTPS certificates
-are validated normally. GAS warns before saving a non-local Forgejo address
+Token-based GitHub sources connect directly to `api.github.com`. Forgejo and
+Gitea sources connect to the server address entered during setup. HTTPS
+certificates are validated normally. GAS warns before saving a non-local source
 that uses plain HTTP because its access token would not be protected by TLS.
 Local test servers can use HTTP because their traffic does not leave the
 machine; remote servers should use HTTPS.
@@ -206,17 +210,20 @@ CGO_ENABLED=0 GOOS=linux GOARCH=amd64 \
 The bundled executable supports Linux x86-64, the architecture supported by
 Omarchy.
 
-### Local Forgejo integration environment
+### Local integration environments
 
-A loopback-only Forgejo server and Actions runner are available for developing
-and testing self-hosted provider support without a VPS:
+Loopback-only Forgejo and Gitea servers with Actions runners are available for
+developing and testing self-hosted provider support without a VPS:
 
 ```sh
 ./test/forgejo/manage.sh up
 ./test/forgejo/manage.sh smoke
+./test/gitea/manage.sh up
+./test/gitea/manage.sh smoke
 ```
 
-See [`test/forgejo/README.md`](test/forgejo/README.md) for credentials, service
+See [`test/forgejo/README.md`](test/forgejo/README.md) and
+[`test/gitea/README.md`](test/gitea/README.md) for credentials, service
 management, and reset commands. Generated credentials and instance data stay
 outside Git.
 

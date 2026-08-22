@@ -1,0 +1,16 @@
+log:
+  level: info
+
+runner:
+  capacity: 1
+  timeout: 30m
+  shutdown_timeout: 5m
+
+cache:
+  enabled: false
+
+container:
+  network: omarchy-github-actions-gitea
+  privileged: false
+  valid_volumes: []
+  docker_host: "-"

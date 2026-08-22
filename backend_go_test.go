@@ -135,7 +135,7 @@ func TestEnsurePushTriggerFileTightensExistingPermissions(t *testing.T) {
 	}
 }
 
-func TestForgejoName(t *testing.T) {
+func TestHostedGitName(t *testing.T) {
 	source := Source{ID: "forgejo-local", Type: "forgejo", BaseURL: "http://forgejo.localhost:3000"}
 	tests := map[string]string{
 		"ssh://git@forgejo.localhost:2222/owner/project.git": "owner/project",
@@ -144,9 +144,13 @@ func TestForgejoName(t *testing.T) {
 		"https://github.com/owner/project.git":               "",
 	}
 	for remote, expected := range tests {
-		if actual := forgejoName(source, remote); actual != expected {
-			t.Errorf("forgejoName(%q) = %q, want %q", remote, actual, expected)
+		if actual := hostedGitName(source, remote); actual != expected {
+			t.Errorf("hostedGitName(%q) = %q, want %q", remote, actual, expected)
 		}
+	}
+	gitea := Source{ID: "gitea-local", Type: "gitea", BaseURL: "http://gitea.localhost:3100/git"}
+	if actual := hostedGitName(gitea, "ssh://git@gitea.localhost:2223/git/owner/project.git"); actual != "owner/project" {
+		t.Fatalf("hostedGitName() for Gitea = %q, want owner/project", actual)
 	}
 }
 
@@ -158,6 +162,18 @@ func TestRepositoryIDsForRemote(t *testing.T) {
 	})
 	actual := repositoryIDsForRemote(config, "ssh://git@forgejo.localhost:2222/owner/project.git")
 	if !reflect.DeepEqual(actual, []string{"forgejo-local:owner/project"}) {
+		t.Fatalf("repositoryIDsForRemote() = %#v", actual)
+	}
+}
+
+func TestRepositoryIDsForGiteaRemote(t *testing.T) {
+	config := defaultConfig()
+	config.Sources = append(config.Sources, Source{
+		ID: "gitea-local", Type: "gitea", Name: "Local Gitea",
+		BaseURL: "http://gitea.localhost:3100",
+	})
+	actual := repositoryIDsForRemote(config, "ssh://git@gitea.localhost:2223/owner/project.git")
+	if !reflect.DeepEqual(actual, []string{"gitea-local:owner/project"}) {
 		t.Fatalf("repositoryIDsForRemote() = %#v", actual)
 	}
 }
@@ -174,19 +190,33 @@ func TestRepositoryIDsForGitHubRemoteIncludesEveryGitHubSource(t *testing.T) {
 	}
 }
 
-func TestForgejoRunState(t *testing.T) {
-	tests := map[string]string{
-		"waiting": "running", "running": "running", "success": "success",
-		"failure": "failure", "cancelled": "cancelled", "": "none", "future": "error",
+func TestHostedActionsRunState(t *testing.T) {
+	tests := []struct {
+		status     string
+		conclusion string
+		expected   string
+	}{
+		{status: "waiting", expected: "running"},
+		{status: "pending", expected: "running"},
+		{status: "in_progress", expected: "running"},
+		{status: "running", expected: "running"},
+		{status: "success", expected: "success"},
+		{status: "completed", conclusion: "success", expected: "success"},
+		{status: "failure", expected: "failure"},
+		{status: "canceled", expected: "cancelled"},
+		{status: "cancelled", expected: "cancelled"},
+		{expected: "none"},
+		{status: "future", expected: "error"},
 	}
-	for status, expected := range tests {
-		if actual := forgejoRunState(status); actual != expected {
-			t.Errorf("forgejoRunState(%q) = %q, want %q", status, actual, expected)
+	for _, test := range tests {
+		if actual := hostedActionsRunState(test.status, test.conclusion); actual != test.expected {
+			t.Errorf("hostedActionsRunState(%q, %q) = %q, want %q",
+				test.status, test.conclusion, actual, test.expected)
 		}
 	}
 }
 
-func TestForgejoRequest(t *testing.T) {
+func TestHostedActionsRequest(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(response http.ResponseWriter, request *http.Request) {
 		if request.URL.Path != "/forge/api/v1/user/repos" || request.URL.Query().Get("page") != "2" {
 			t.Errorf("unexpected URL: %s", request.URL.String())
@@ -199,12 +229,76 @@ func TestForgejoRequest(t *testing.T) {
 	defer server.Close()
 
 	var repositories []RemoteRepo
-	source := Source{BaseURL: server.URL + "/forge"}
-	if err := forgejoRequest(source, "test-token", "user/repos?page=2", &repositories); err != nil {
+	source := Source{Type: "forgejo", BaseURL: server.URL + "/forge"}
+	if err := hostedActionsRequest(source, "test-token", "user/repos?page=2", &repositories); err != nil {
 		t.Fatal(err)
 	}
 	if len(repositories) != 1 || repositories[0].Name != "owner/project" {
 		t.Fatalf("repositories = %#v", repositories)
+	}
+}
+
+func TestGiteaLatestRun(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(response http.ResponseWriter, request *http.Request) {
+		if request.URL.Path != "/api/v1/repos/owner/project/actions/runs" || request.URL.Query().Get("limit") != "20" {
+			t.Errorf("unexpected URL: %s", request.URL.String())
+		}
+		_ = json.NewEncoder(response).Encode(hostedActionsRunsResponse{Runs: []hostedActionsWorkflowRun{{
+			ID: 73, DisplayTitle: "Test Gitea", Path: "ci.yml@refs/heads/main", HeadBranch: "main",
+			Status: "completed", Conclusion: "success", HTMLURL: "https://gitea.example/owner/project/actions/runs/73",
+			UpdatedAt: "2026-08-22T12:00:00Z",
+		}}})
+	}))
+	defer server.Close()
+
+	source := Source{ID: "gitea-work", Type: "gitea", Name: "Work Gitea", BaseURL: server.URL}
+	t.Setenv(sourceTokenEnvironmentName(source.ID), "test-token")
+	run := hostedActionsLatestRun(source, "gitea-work:owner/project", "owner/project", "")
+	if run.State != "success" || run.ID != 73 || run.Workflow != "ci" || run.Branch != "main" || run.Title != "Test Gitea" {
+		t.Fatalf("run = %#v", run)
+	}
+}
+
+func TestGiteaLatestRunPrefersNewActiveRunWithEpochCompletion(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(response http.ResponseWriter, request *http.Request) {
+		_ = json.NewEncoder(response).Encode(hostedActionsRunsResponse{Runs: []hostedActionsWorkflowRun{
+			{
+				ID: 74, DisplayTitle: "Running Gitea", Path: "ci.yml@refs/heads/main", HeadBranch: "main",
+				Status: "in_progress", StartedAt: "2026-08-22T13:00:00Z",
+				CompletedAt: "1970-01-01T00:00:00Z",
+			},
+			{
+				ID: 73, DisplayTitle: "Previous Gitea", Path: "ci.yml@refs/heads/main", HeadBranch: "main",
+				Status: "completed", Conclusion: "success", StartedAt: "2026-08-22T12:00:00Z",
+				CompletedAt: "2026-08-22T12:01:00Z",
+			},
+		}})
+	}))
+	defer server.Close()
+
+	source := Source{ID: "gitea-work", Type: "gitea", Name: "Work Gitea", BaseURL: server.URL}
+	t.Setenv(sourceTokenEnvironmentName(source.ID), "test-token")
+	run := hostedActionsLatestRun(source, "gitea-work:owner/project", "owner/project", "")
+	if run.State != "running" || run.ID != 74 || run.UpdatedAt != "2026-08-22T13:00:00Z" {
+		t.Fatalf("run = %#v", run)
+	}
+}
+
+func TestForgejoLatestRun(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(response http.ResponseWriter, request *http.Request) {
+		_ = json.NewEncoder(response).Encode(hostedActionsRunsResponse{Runs: []hostedActionsWorkflowRun{{
+			ID: 41, Title: "Test Forgejo", WorkflowID: "smoke.yml", PrettyRef: "main",
+			Status: "success", HTMLURL: "https://forgejo.example/owner/project/actions/runs/41",
+			Updated: "2026-08-22T11:00:00Z",
+		}}})
+	}))
+	defer server.Close()
+
+	source := Source{ID: "forgejo-work", Type: "forgejo", Name: "Work Forgejo", BaseURL: server.URL}
+	t.Setenv(sourceTokenEnvironmentName(source.ID), "test-token")
+	run := hostedActionsLatestRun(source, "forgejo-work:owner/project", "owner/project", "")
+	if run.State != "success" || run.ID != 41 || run.Workflow != "smoke" || run.Branch != "main" || run.Title != "Test Forgejo" {
+		t.Fatalf("run = %#v", run)
 	}
 }
 

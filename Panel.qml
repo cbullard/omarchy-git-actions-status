@@ -111,6 +111,9 @@ Panel {
     if (helpOpen) closeHelp()
     else if (deselectConfirmOpen) cancelDeselectRepository()
     else if (removeSourceConfirmOpen) cancelRemoveSource()
+    else if (sourceEditorOpen) {
+      if (!sourceActionProcess.running) cancelSourceEdit()
+    }
     else close()
   }
 
@@ -187,11 +190,11 @@ Panel {
       if (source.authMode === "token") return "GitHub token authentication"
       return "GitHub CLI authentication"
     }
-    return String(source.baseUrl || "Forgejo")
+    return String(source.baseUrl || (source.type === "gitea" ? "Gitea" : "Forgejo"))
   }
 
   function sourceIsEditable(source) {
-    return source.type === "forgejo"
+    return source.type === "forgejo" || source.type === "gitea"
       || (source.type === "github" && source.authMode === "token")
   }
 
@@ -253,6 +256,7 @@ Panel {
   function selectTab(index) {
     var tabs = ["status", "repos", "setup"]
     if (index < 0 || index >= tabs.length) return
+    if (sourceEditorOpen) return
     tabCursorIndex = index
     currentTab = tabs[index]
     focusSection = "tabs"
@@ -277,26 +281,31 @@ Panel {
       appendKeyboardTarget(targets, repoPicker)
       for (i = 0; i < selectedRepoRepeater.count; i++) appendKeyboardTarget(targets, selectedRepoRepeater.itemAt(i))
     } else if (currentTab === "setup") {
-      appendKeyboardTarget(targets, launcherButton)
-      appendKeyboardTarget(targets, rootField)
-      appendKeyboardTarget(targets, browseButton)
-      appendKeyboardTarget(targets, modeDropdown)
-      appendKeyboardTarget(targets, backgroundDropdown)
-      appendKeyboardTarget(targets, activeDropdown)
-      appendKeyboardTarget(targets, timeoutDropdown)
-      for (i = 0; i < sourceRepeater.count; i++) {
-        var row = sourceRepeater.itemAt(i)
-        if (!row || typeof row.keyboardTargets !== "function") continue
-        var rowTargets = row.keyboardTargets()
-        for (var j = 0; j < rowTargets.length; j++) appendKeyboardTarget(targets, rowTargets[j])
+      if (sourceEditorOpen) {
+        appendKeyboardTarget(targets, connectionTypeDropdown)
+        if (sourceTypeDraft !== "") {
+          appendKeyboardTarget(targets, sourceNameField)
+          appendKeyboardTarget(targets, sourceUrlField)
+          appendKeyboardTarget(targets, sourceTokenField)
+        }
+        appendKeyboardTarget(targets, cancelSourceButton)
+        appendKeyboardTarget(targets, saveSourceButton)
+      } else {
+        appendKeyboardTarget(targets, launcherButton)
+        appendKeyboardTarget(targets, rootField)
+        appendKeyboardTarget(targets, browseButton)
+        appendKeyboardTarget(targets, modeDropdown)
+        appendKeyboardTarget(targets, backgroundDropdown)
+        appendKeyboardTarget(targets, activeDropdown)
+        appendKeyboardTarget(targets, timeoutDropdown)
+        appendKeyboardTarget(targets, addConnectionButton)
+        for (i = 0; i < sourceRepeater.count; i++) {
+          var row = sourceRepeater.itemAt(i)
+          if (!row || typeof row.keyboardTargets !== "function") continue
+          var rowTargets = row.keyboardTargets()
+          for (var j = 0; j < rowTargets.length; j++) appendKeyboardTarget(targets, rowTargets[j])
+        }
       }
-      appendKeyboardTarget(targets, addGitHubSourceButton)
-      appendKeyboardTarget(targets, addForgejoSourceButton)
-      appendKeyboardTarget(targets, sourceNameField)
-      appendKeyboardTarget(targets, sourceUrlField)
-      appendKeyboardTarget(targets, sourceTokenField)
-      appendKeyboardTarget(targets, cancelSourceButton)
-      appendKeyboardTarget(targets, saveSourceButton)
     }
     return targets
   }
@@ -313,6 +322,19 @@ Panel {
 
   function ensureTargetVisible(target) {
     if (!target) return
+    if (sourceEditorOpen) {
+      var editorPoint = target.mapToItem(connectionEditorContent, 0, 0)
+      var editorMargin = Style.spacing.md
+      var editorTop = editorPoint.y
+      var editorBottom = editorTop + target.height
+      if (editorTop < connectionEditorScroll.contentY + editorMargin)
+        connectionEditorScroll.contentY = Math.max(0, editorTop - editorMargin)
+      else if (editorBottom > connectionEditorScroll.contentY + connectionEditorScroll.height - editorMargin)
+        connectionEditorScroll.contentY = Math.min(
+          Math.max(0, connectionEditorScroll.contentHeight - connectionEditorScroll.height),
+          editorBottom - connectionEditorScroll.height + editorMargin)
+      return
+    }
     var point = target.mapToItem(content, 0, 0)
     var margin = Style.spacing.md
     var top = point.y
@@ -338,11 +360,28 @@ Panel {
       else if (dy > 0) enterTabContent()
       return
     }
-    if (dy === 0) return
     var targets = keyboardTargets()
     if (targets.length === 0) {
       focusSection = "tabs"
       contentCursorIndex = -1
+      return
+    }
+    if (sourceEditorOpen && dx !== 0) {
+      var current = currentContentTarget()
+      if (current === cancelSourceButton && dx > 0)
+        contentCursorIndex = targets.indexOf(saveSourceButton)
+      else if (current === saveSourceButton && dx < 0)
+        contentCursorIndex = targets.indexOf(cancelSourceButton)
+      if (contentCursorIndex >= 0) ensureTargetVisible(targets[contentCursorIndex])
+      return
+    }
+    if (dy === 0) return
+    if (sourceEditorOpen) {
+      if (contentCursorIndex < 0 || contentCursorIndex >= targets.length)
+        contentCursorIndex = dy < 0 ? targets.length - 1 : 0
+      else
+        contentCursorIndex = (contentCursorIndex + (dy < 0 ? -1 : 1) + targets.length) % targets.length
+      ensureTargetVisible(targets[contentCursorIndex])
       return
     }
     if (dy < 0 && contentCursorIndex <= 0) {
@@ -440,6 +479,7 @@ Panel {
       || sourceUrlField.activeFocus
       || sourceTokenField.activeFocus
       || rootField.activeFocus
+      || connectionTypeDropdown.popupOpen
       || modeDropdown.popupOpen
       || backgroundDropdown.popupOpen
       || activeDropdown.popupOpen
@@ -483,23 +523,32 @@ Panel {
 
   function beginAddSource(sourceType) {
     editingSourceId = ""
-    sourceTypeDraft = sourceType
+    sourceTypeDraft = sourceType || ""
     sourceNameDraft = ""
     sourceUrlDraft = ""
     sourceTokenDraft = ""
     sourceActionError = ""
     sourceEditorOpen = true
-    Qt.callLater(function() { root.focusTextFieldTarget(sourceNameField, false) })
+    connectionEditorScroll.contentY = 0
+    Qt.callLater(function() {
+      var targets = root.keyboardTargets()
+      root.keyboardCursorActive = true
+      root.focusSection = "content"
+      root.contentCursorIndex = targets.indexOf(connectionTypeDropdown)
+      root.ensureTargetVisible(connectionTypeDropdown)
+      keyCatcher.forceActiveFocus()
+    })
   }
 
   function beginEditSource(source) {
     editingSourceId = String(source.id || "")
-    sourceTypeDraft = source.type === "github" ? "github-token" : "forgejo"
+    sourceTypeDraft = source.type === "github" ? "github-token" : String(source.type || "forgejo")
     sourceNameDraft = String(source.name || "")
     sourceUrlDraft = String(source.baseUrl || "")
     sourceTokenDraft = ""
     sourceActionError = ""
     sourceEditorOpen = true
+    connectionEditorScroll.contentY = 0
     Qt.callLater(function() { root.focusTextFieldTarget(sourceNameField, true) })
   }
 
@@ -515,6 +564,14 @@ Panel {
     sourceTypeDraft = ""
     sourceTokenDraft = ""
     sourceActionError = ""
+    Qt.callLater(function() {
+      if (!root.opened) return
+      var targets = root.keyboardTargets()
+      root.focusSection = "content"
+      root.contentCursorIndex = Math.max(0, targets.indexOf(addConnectionButton))
+      root.ensureTargetVisible(root.currentContentTarget())
+      keyCatcher.forceActiveFocus()
+    })
   }
 
   function saveSource() {
@@ -529,6 +586,9 @@ Panel {
     if (sourceTypeDraft === "github-token")
       sourceActionProcess.command = [backend, "save-github-source", editingSourceId,
         sourceNameDraft.trim()]
+    else if (sourceTypeDraft === "gitea")
+      sourceActionProcess.command = [backend, "save-gitea-source", editingSourceId,
+        sourceNameDraft.trim(), sourceUrlDraft.trim()]
     else
       sourceActionProcess.command = [backend, "save-source", editingSourceId,
         sourceNameDraft.trim(), sourceUrlDraft.trim()]
@@ -563,7 +623,7 @@ Panel {
   function requestRemoveSource(source) {
     if (sourceActionProcess.running) return
     pendingRemoveSourceId = String(source.id || "")
-    pendingRemoveSourceName = String(source.name || "source")
+    pendingRemoveSourceName = String(source.name || "connection")
     removeSourceConfirmOpen = pendingRemoveSourceId !== ""
   }
 
@@ -811,6 +871,9 @@ Panel {
     helpOpen = false
     cancelDeselectRepository()
     cancelRemoveSource()
+    // Keep an unfinished connection draft when GAS hides because focus moved
+    // elsewhere. Cancel, the editor close button, and a successful save still
+    // clear it explicitly.
   }
 
   Timer {
@@ -906,7 +969,7 @@ Panel {
           if (value.error) root.sourceActionError = value.error
           else root.sourceStatuses = value
         } catch (error) {
-          root.sourceActionError = "Could not read source connections"
+          root.sourceActionError = "Could not read connections"
         }
       }
     }
@@ -960,7 +1023,7 @@ Panel {
       }
 
       if (code !== 0) {
-        root.sourceActionError = responseError || "Source action failed"
+        root.sourceActionError = responseError || "Connection action failed"
         actionKind = ""
         targetSourceId = ""
         return
@@ -1094,6 +1157,8 @@ Panel {
     contentWidth: panel.fittedContentWidth(Style.space(420))
     contentHeight: root.helpOpen
       ? panel.fittedContentHeight(helpCard.naturalHeight + Style.space(24))
+      : root.currentTab === "setup"
+      ? panel.cappedContentHeight(panel.screenH > 0 ? panel.screenH * 0.8 : Style.space(720))
       : panel.fittedContentHeight(content.implicitHeight + Style.space(24), Style.space(720))
 
     Item {
@@ -1142,7 +1207,9 @@ Panel {
         } else if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter || event.key === Qt.Key_Space) {
           root.activateKeyboardCursor()
         } else if (event.key === Qt.Key_Tab || event.key === Qt.Key_Backtab) {
-          root.switchPanel((event.modifiers & Qt.ShiftModifier) || event.key === Qt.Key_Backtab ? -1 : 1)
+          var tabDirection = (event.modifiers & Qt.ShiftModifier) || event.key === Qt.Key_Backtab ? -1 : 1
+          if (root.sourceEditorOpen) root.moveKeyboardCursor(0, tabDirection)
+          else root.switchPanel(tabDirection)
         } else {
           return
         }
@@ -1655,11 +1722,32 @@ Panel {
             foreground: root.foreground
           }
 
+          Button {
+            id: addConnectionButton
+            width: parent.width
+            text: "Add connection"
+            bordered: true
+            hasCursor: root.targetHasCursor(this)
+            foreground: root.foreground
+            enabled: !sourceActionProcess.running
+            onClicked: root.beginAddSource("")
+          }
+
           Text {
-            visible: root.sourceActionError !== "" && !root.sourceEditorOpen
+            visible: root.sourceActionError !== ""
             width: parent.width
             text: root.sourceActionError
             color: root.urgent
+            font.family: Style.font.family
+            font.pixelSize: Style.font.caption
+            wrapMode: Text.WordWrap
+          }
+
+          Text {
+            visible: root.sources.length === 0
+            width: parent.width
+            text: "No connections configured yet."
+            color: Qt.darker(root.foreground, 1.3)
             font.family: Style.font.family
             font.pixelSize: Style.font.caption
             wrapMode: Text.WordWrap
@@ -1680,7 +1768,7 @@ Panel {
 
               Text {
                 width: parent.width
-                text: modelData.name || "Source"
+                text: modelData.name || "Connection"
                 color: root.foreground
                 font.family: Style.font.family
                 font.pixelSize: Style.font.body
@@ -1757,83 +1845,212 @@ Panel {
               }
             }
           }
+        }
+        }
+      }
+    }
 
-          Button {
-            id: addGitHubSourceButton
-            visible: !root.sourceEditorOpen
-            width: parent.width
-            text: "Add GitHub token source"
-            bordered: true
-            hasCursor: root.targetHasCursor(this)
-            foreground: root.foreground
-            onClicked: root.beginAddSource("github-token")
-          }
+    Item {
+      anchors.fill: parent
+      visible: root.sourceEditorOpen
+      z: 8
 
-          Button {
-            id: addForgejoSourceButton
-            visible: !root.sourceEditorOpen
-            width: parent.width
-            text: "Add Forgejo source"
-            bordered: true
-            hasCursor: root.targetHasCursor(this)
-            foreground: root.foreground
-            onClicked: root.beginAddSource("forgejo")
-          }
+      Rectangle {
+        anchors.fill: parent
+        color: Util.alpha(Color.background, 0.72)
+
+        MouseArea {
+          anchors.fill: parent
+          onClicked: if (!sourceActionProcess.running) root.cancelSourceEdit()
+        }
+      }
+
+      BorderSurface {
+        id: connectionEditorCard
+        readonly property real naturalHeight: connectionEditorContent.implicitHeight
+          + contentTopInset + contentBottomInset
+
+        width: Math.min(parent.width - Style.space(24), Style.space(440))
+        height: Math.min(naturalHeight, parent.height - Style.space(24))
+        anchors.centerIn: parent
+        color: Color.background
+        borderSpec: Border.flat(
+          Style.selectedStateColor(root.foreground, Color.accent),
+          Math.max(1, Style.normalBorderWidth))
+        padding: Style.space(16)
+        radius: Style.cornerRadius
+
+        MouseArea {
+          anchors.fill: parent
+          onClicked: function(mouse) { mouse.accepted = true }
+        }
+
+        Flickable {
+          id: connectionEditorScroll
+          anchors.fill: parent
+          anchors.leftMargin: connectionEditorCard.contentLeftInset
+          anchors.rightMargin: connectionEditorCard.contentRightInset
+          anchors.topMargin: connectionEditorCard.contentTopInset
+          anchors.bottomMargin: connectionEditorCard.contentBottomInset
+          contentWidth: width
+          contentHeight: connectionEditorContent.implicitHeight
+          clip: true
+          boundsBehavior: Flickable.StopAtBounds
 
           Column {
-            visible: root.sourceEditorOpen
-            width: parent.width
+            id: connectionEditorContent
+            width: connectionEditorScroll.width
             spacing: Style.spacing.md
 
-            PanelSectionHeader {
-              text: {
-                var action = root.editingSourceId === "" ? "ADD " : "EDIT "
-                return action + (root.sourceTypeDraft === "github-token" ? "GITHUB TOKEN SOURCE" : "FORGEJO SOURCE")
+            Row {
+              width: parent.width
+              spacing: Style.spacing.md
+
+              Text {
+                width: parent.width - closeConnectionEditorButton.width - parent.spacing
+                text: root.editingSourceId === "" ? "Add connection" : "Edit connection"
+                color: root.foreground
+                font.family: Style.font.family
+                font.pixelSize: Style.font.title
+                font.bold: true
               }
-              foreground: root.foreground
+
+              PanelActionButton {
+                id: closeConnectionEditorButton
+                iconText: "×"
+                tooltipText: "Close connection editor"
+                foreground: root.foreground
+                enabled: !sourceActionProcess.running
+                onClicked: root.cancelSourceEdit()
+              }
             }
 
-            TextField {
-              id: sourceNameField
+            Rectangle {
               width: parent.width
-              text: root.sourceNameDraft
-              placeholderText: root.sourceTypeDraft === "github-token"
-                ? "Display name, e.g. Work GitHub"
-                : "Display name, e.g. Production Forgejo"
-              foreground: root.foreground
-              hasCursor: root.targetHasCursor(this)
-              onTextChanged: if (text !== root.sourceNameDraft) root.sourceNameDraft = text
-              Keys.onPressed: function(event) { root.handleTextFieldNavigation(event, sourceNameField) }
+              height: Math.max(1, Style.normalBorderWidth)
+              color: Util.alpha(root.foreground, Style.normalBorderAlpha)
             }
 
-            TextField {
-              id: sourceUrlField
-              visible: root.sourceTypeDraft === "forgejo"
+            Dropdown {
+              id: connectionTypeDropdown
+              visible: root.editingSourceId === ""
               width: parent.width
-              text: root.sourceUrlDraft
-              placeholderText: "https://git.example.com"
+              label: "CONNECTION TYPE"
+              value: root.sourceTypeDraft
+              options: [
+                { value: "", label: "Select source" },
+                { value: "github-token", label: "GitHub" },
+                { value: "forgejo", label: "Forgejo" },
+                { value: "gitea", label: "Gitea" }
+              ]
               foreground: root.foreground
               hasCursor: root.targetHasCursor(this)
-              onTextChanged: if (text !== root.sourceUrlDraft) root.sourceUrlDraft = text
-              Keys.onPressed: function(event) { root.handleTextFieldNavigation(event, sourceUrlField) }
+              onChanged: function(value) {
+                root.sourceTypeDraft = value
+                root.sourceUrlDraft = ""
+                root.sourceActionError = ""
+              }
             }
 
-            TextField {
-              id: sourceTokenField
+            Column {
+              visible: root.editingSourceId !== ""
               width: parent.width
-              text: root.sourceTokenDraft
-              password: true
-              placeholderText: root.editingSourceId === "" ? "Access token" : "Access token (leave blank to keep current)"
-              foreground: root.foreground
-              hasCursor: root.targetHasCursor(this)
-              onTextChanged: if (text !== root.sourceTokenDraft) root.sourceTokenDraft = text
-              Keys.onPressed: function(event) { root.handleTextFieldNavigation(event, sourceTokenField) }
+              spacing: Style.spacing.xs
+
+              PanelSectionHeader {
+                text: "CONNECTION TYPE"
+                foreground: root.foreground
+              }
+
+              Text {
+                width: parent.width
+                text: root.sourceTypeDraft === "github-token" ? "GitHub"
+                  : root.sourceTypeDraft === "gitea" ? "Gitea" : "Forgejo"
+                color: root.foreground
+                font.family: Style.font.family
+                font.pixelSize: Style.font.body
+              }
+            }
+
+            Column {
+              visible: root.sourceTypeDraft !== ""
+              width: parent.width
+              spacing: Style.spacing.xs
+
+              PanelSectionHeader {
+                text: "NAME"
+                foreground: root.foreground
+              }
+
+              TextField {
+                id: sourceNameField
+                width: parent.width
+                text: root.sourceNameDraft
+                placeholderText: root.sourceTypeDraft === "github-token"
+                  ? "e.g. Work GitHub"
+                  : root.sourceTypeDraft === "gitea"
+                  ? "e.g. Local Gitea"
+                  : "e.g. Local Forgejo"
+                foreground: root.foreground
+                hasCursor: root.targetHasCursor(this)
+                onTextChanged: if (text !== root.sourceNameDraft) root.sourceNameDraft = text
+                Keys.onPressed: function(event) { root.handleTextFieldNavigation(event, sourceNameField) }
+              }
+            }
+
+            Column {
+              visible: root.sourceTypeDraft === "forgejo" || root.sourceTypeDraft === "gitea"
+              width: parent.width
+              spacing: Style.spacing.xs
+
+              PanelSectionHeader {
+                text: "SERVER URL"
+                foreground: root.foreground
+              }
+
+              TextField {
+                id: sourceUrlField
+                width: parent.width
+                text: root.sourceUrlDraft
+                placeholderText: root.sourceTypeDraft === "gitea"
+                  ? "http://gitea.localhost:3100"
+                  : "http://forgejo.localhost:3000"
+                foreground: root.foreground
+                hasCursor: root.targetHasCursor(this)
+                onTextChanged: if (text !== root.sourceUrlDraft) root.sourceUrlDraft = text
+                Keys.onPressed: function(event) { root.handleTextFieldNavigation(event, sourceUrlField) }
+              }
+            }
+
+            Column {
+              visible: root.sourceTypeDraft !== ""
+              width: parent.width
+              spacing: Style.spacing.xs
+
+              PanelSectionHeader {
+                text: "ACCESS TOKEN"
+                foreground: root.foreground
+              }
+
+              TextField {
+                id: sourceTokenField
+                width: parent.width
+                text: root.sourceTokenDraft
+                password: true
+                placeholderText: root.editingSourceId === ""
+                  ? "Paste API token"
+                  : "Leave blank to keep current token"
+                foreground: root.foreground
+                hasCursor: root.targetHasCursor(this)
+                onTextChanged: if (text !== root.sourceTokenDraft) root.sourceTokenDraft = text
+                Keys.onPressed: function(event) { root.handleTextFieldNavigation(event, sourceTokenField) }
+              }
             }
 
             Text {
-              visible: root.sourceTypeDraft === "forgejo" && root.insecureRemoteSource()
+              visible: root.sourceTypeDraft !== "github-token" && root.insecureRemoteSource()
               width: parent.width
-              text: "Warning: this remote source uses HTTP, so its token is not protected by TLS."
+              text: "Warning: this connection uses HTTP, so its token is not protected by TLS."
               color: root.urgent
               font.family: Style.font.family
               font.pixelSize: Style.font.caption
@@ -1878,11 +2095,12 @@ Panel {
               Button {
                 id: saveSourceButton
                 width: (parent.width - parent.spacing) / 2
-                text: sourceActionProcess.running ? "Connecting…" : "Save source"
+                text: sourceActionProcess.running ? "Connecting…" : "Save connection"
                 bordered: true
                 hasCursor: root.targetHasCursor(this)
                 foreground: root.foreground
                 enabled: !sourceActionProcess.running
+                  && root.sourceTypeDraft !== ""
                   && root.sourceNameDraft.trim() !== ""
                   && (root.sourceTypeDraft === "github-token" || root.sourceUrlDraft.trim() !== "")
                   && (root.editingSourceId !== "" || root.sourceTokenDraft !== "")
@@ -1890,7 +2108,6 @@ Panel {
               }
             }
           }
-        }
         }
       }
     }
@@ -2065,7 +2282,7 @@ Panel {
       opened: root.removeSourceConfirmOpen
       z: 10
       message: "Remove " + root.pendingRemoveSourceName + " and stop watching its repositories?"
-      confirmText: "Remove source"
+      confirmText: "Remove connection"
       background: Color.background
       foreground: root.foreground
       onCanceled: root.cancelRemoveSource()
