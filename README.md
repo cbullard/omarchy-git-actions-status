@@ -52,6 +52,8 @@ Selected repositories must have a GitHub or Forgejo Actions workflow before a
 push can progress from the cyan checking state to amber running and a completed
 state.
 
+## Authentication
+
 Authenticate GitHub CLI before using the widget:
 
 ```sh
@@ -78,65 +80,69 @@ If needed, place it on the right side of the bar:
 omarchy bar put io.github.cbullard.github-actions --section right
 ```
 
-## Usage
+### Optional launcher
 
-Click the Actions icon and open **Setup**. GitHub is available through the
-authenticated GitHub CLI. Use **Add GitHub token source** to connect another
-GitHub account with a fine-grained or classic personal access token. Each token
-source has its own name, repository list, and keyring entry, so personal, work,
-and automation accounts can be connected at the same time.
-
-The optional `GAS.desktop` launcher entry opens the panel directly and is
-searchable by **GAS** or **Git Actions Status**. Install the launcher command,
-desktop entry, and icon from the plugin directory:
+Install the included launcher entry to open GAS from `Super+Space` or a
+terminal:
 
 ```sh
 plugin_dir="$HOME/.config/omarchy/plugins/io.github.cbullard.github-actions"
 install -Dm755 "$plugin_dir/gas" "$HOME/.local/bin/gas"
-install -Dm644 "$plugin_dir/GAS.desktop" "$HOME/.local/share/applications/GAS.desktop"
+install -Dm644 "$plugin_dir/GAS.desktop" \
+  "$HOME/.local/share/applications/GAS.desktop"
 install -Dm644 "$plugin_dir/assets/gas-icon.png" \
   "$HOME/.local/share/icons/hicolor/512x512/apps/io.github.cbullard.github-actions.png"
 ```
 
-It calls the plugin's shell IPC endpoint without opening a separate application
-window. The same `gas` command opens the panel from a terminal.
+Search for **GAS** or **Git Actions Status** in the launcher. The `gas` command
+opens the same panel from a terminal.
 
-Use **Add Forgejo source** to connect a local or remote Forgejo instance with
-its base URL and an access token. Forgejo URLs are not fixed to the bundled
-local test server: for example,
-`http://forgejo.localhost:3000` and `https://git.example.com` are both valid.
+<p align="center">
+  <img src="gas-launcher.png" alt="GAS in the Omarchy launcher" width="438">
+</p>
 
-Choose a **Local project folder** in Setup so repository remotes and checked-out
-branches can be detected. Then open **Repos** and select repositories from any
-combination of connected sources. Repositories are stored with a source-qualified
-identity, so repositories with the same `owner/name` on different servers can
-both be monitored.
+## Update
 
-The **Status** tab shows the latest run for each selected repository. Local
-repositories are filtered to the branch currently checked out; remote-only
-repositories show their latest run. Click a run to open it on its source.
+```sh
+omarchy plugin update io.github.cbullard.github-actions
+```
 
-Right-click the bar icon to refresh immediately. The plugin polls every 15
-seconds while a run is active and every two minutes otherwise.
+Updates keep your connected sources, selected repositories, tokens, and
+monitoring settings. If you installed the optional launcher, rerun its install
+commands above to update the launcher script, desktop entry, and icon.
 
-### Monitoring modes
+## Usage
 
-The Setup tab offers three monitoring modes:
+1. Open the fuel-can icon and select **Setup**. Choose a local project folder,
+   select a monitoring option, and add any GitHub token or Forgejo sources.
+   An authenticated GitHub CLI account is available automatically.
+2. Open **Repos** and select the repositories to monitor.
+3. Open **Status** to view workflow runs. Select a run to open it on GitHub or
+   Forgejo.
 
-- **On push only** starts a short five-second polling burst after a push from
-  this computer and stops when the new run completes or the detection timeout
-  expires.
-- **Scheduled polling only** checks GitHub at the selected background interval.
-- **On push + scheduled polling** combines fast local push detection with a
-  fallback for runs started by collaborators, schedules, or a source's website.
+GAS can monitor GitHub and Forgejo sources together, including multiple GitHub
+accounts. Repositories with the same `owner/name` remain separate when they
+come from different sources. Local repositories show the checked-out branch;
+remote-only repositories show their latest run.
 
-Background and active-run polling intervals and the push detection timeout are
-configurable. The push detection timeout determines how long the icon remains
-cyan while waiting for the destination source to create a workflow run. Push
-detection uses the actual remote passed to Git's `pre-push` hook, so a local
-repository with both GitHub and Forgejo remotes can monitor either or both.
-The plugin never replaces an existing hook; any conflict is reported in Setup.
-Disabling push monitoring removes only hooks marked as managed by this plugin.
+Open **?** in the panel for keyboard shortcuts. Right-click the bar icon to
+refresh without opening GAS.
+
+## Monitoring options
+
+Choose a monitoring option in **Setup**:
+
+| Option | Behavior |
+| --- | --- |
+| **On push** | Checks after you push from this computer. |
+| **Scheduled** | Checks periodically for runs started anywhere. |
+| **Push + scheduled** | Combines immediate push detection with background checks. |
+
+Polling intervals and the push detection timeout are configurable. On-push
+monitoring uses a managed Git `pre-push` hook and follows the remote you push
+to, so repositories with GitHub and Forgejo remotes can monitor both. GAS never
+replaces an existing hook; Setup reports conflicts. Disabling push monitoring
+removes only hooks created by GAS.
 
 ## Data and security
 
@@ -204,6 +210,9 @@ CGO_ENABLED=0 GOOS=linux GOARCH=amd64 \
   go build -buildvcs=false -trimpath -ldflags="-s -w -buildid=" -o backend-go .
 ```
 
+The bundled executable supports Linux x86-64, the architecture supported by
+Omarchy.
+
 ### Local Forgejo integration environment
 
 A loopback-only Forgejo server and Actions runner are available for developing
@@ -217,23 +226,6 @@ and testing self-hosted provider support without a VPS:
 See [`test/forgejo/README.md`](test/forgejo/README.md) for credentials, service
 management, and reset commands. Generated credentials and instance data stay
 outside Git.
-
-It reads the same configuration and supports the same commands. Repository
-identifiers are source-qualified (`github:owner/repository` or
-`forgejo-name:owner/repository`):
-
-```sh
-./backend-go config
-./backend-go options
-./backend-go status
-./backend-go set-root ~/Code
-./backend-go sources
-printf '%s\n' "$TOKEN" | ./backend-go save-github-source '' 'Work GitHub'
-./backend-go set-selections '["github:owner/repository"]'
-```
-
-The bundled executable currently supports Linux x86-64, the architecture
-supported by Omarchy.
 
 ## Remove
 
