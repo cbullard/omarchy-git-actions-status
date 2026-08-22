@@ -70,7 +70,10 @@ Panel {
   readonly property color urgent: bar ? bar.urgent : Color.urgent
   readonly property color checkingColor: "#22d3ee"
   readonly property color runningColor: "#d29922"
-  readonly property color successColor: Color.accent
+  readonly property real foregroundLuminance: 0.2126 * foreground.r
+    + 0.7152 * foreground.g + 0.0722 * foreground.b
+  readonly property color successColor: foregroundLuminance > 0.5
+    ? "#4ade80" : "#15803d"
   readonly property bool checkingActive: manualChecking
     || (pushDetectionActive && !pushRunDetected)
   readonly property color stateColor: checkingActive ? checkingColor

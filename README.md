@@ -33,12 +33,12 @@ The fuel-can icon in the Omarchy bar changes color to show what GAS is doing:
 | <img src="assets/status-indicators/idle.png" alt="Neutral fuel-can icon" width="24" height="24"> | **Idle** | No action is currently being checked or run. |
 | <img src="assets/status-indicators/checking.png" alt="Cyan fuel-can icon" width="24" height="24"> | **Checking** | GAS is refreshing or waiting for a pushed workflow to appear. |
 | <img src="assets/status-indicators/running.png" alt="Amber fuel-can icon" width="24" height="24"> | **Running** | A monitored workflow is in progress. |
-| <img src="assets/status-indicators/passed.png" alt="Theme-accent fuel-can icon" width="24" height="24"> | **Passed** | A workflow succeeded. The accent remains for five minutes or until the bar icon is clicked. |
+| <img src="assets/status-indicators/passed.png" alt="Green fuel-can icon" width="24" height="24"> | **Passed** | A workflow succeeded. The green indicator remains for five minutes or until the bar icon is clicked. |
 | <img src="assets/status-indicators/failed.png" alt="Theme-urgent fuel-can icon" width="24" height="24"> | **Failed** | The most recent monitored workflow failed. |
 
-Idle uses the theme's foreground color, Passed uses its accent, and Failed uses
-its urgent color. Those three colors therefore vary by Omarchy theme; the icons
-above are representative examples.
+Idle uses the theme's foreground color and Failed uses its urgent color. Passed
+uses a brighter green on dark themes and a darker green on light themes so it
+remains readable. Theme-dependent colors may differ from the examples above.
 
 ## Requirements
 
