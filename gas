@@ -1,6 +1,71 @@
 #!/bin/sh
 
-omarchy-shell -q io.github.cbullard.github-actions show
+set -eu
+
+plugin_id="io.github.cbullard.github-actions"
+plugin_dir="$HOME/.config/omarchy/plugins/$plugin_id"
+launcher_bin="$HOME/.local/bin/gas"
+desktop_entry="$HOME/.local/share/applications/GAS.desktop"
+launcher_icon="$HOME/.local/share/icons/hicolor/512x512/apps/$plugin_id.png"
+
+install_launcher() {
+  if [ ! -f "$plugin_dir/GAS.desktop" ] || [ ! -f "$plugin_dir/assets/gas-icon.png" ]; then
+    printf 'GAS plugin files were not found in %s\n' "$plugin_dir" >&2
+    exit 1
+  fi
+
+  install -Dm755 "$plugin_dir/gas" "$launcher_bin"
+  install -Dm644 "$plugin_dir/GAS.desktop" "$desktop_entry"
+  install -Dm644 "$plugin_dir/assets/gas-icon.png" "$launcher_icon"
+  printf 'Installed the GAS launcher. Search for GAS or Git Actions Status.\n'
+}
+
+uninstall_launcher() {
+  rm -f -- "$launcher_bin" "$desktop_entry" "$launcher_icon"
+  printf 'Removed the GAS launcher.\n'
+}
+
+launcher_status() {
+  if [ ! -x "$launcher_bin" ] || [ ! -f "$desktop_entry" ] || [ ! -f "$launcher_icon" ]; then
+    printf 'not-installed\n'
+  elif cmp -s "$plugin_dir/gas" "$launcher_bin" \
+      && cmp -s "$plugin_dir/GAS.desktop" "$desktop_entry" \
+      && cmp -s "$plugin_dir/assets/gas-icon.png" "$launcher_icon"; then
+    printf 'installed\n'
+  else
+    printf 'outdated\n'
+  fi
+}
+
+case "${1:-}" in
+  install-launcher)
+    install_launcher
+    exit
+    ;;
+  uninstall-launcher)
+    uninstall_launcher
+    exit
+    ;;
+  launcher-status)
+    launcher_status
+    exit
+    ;;
+  -h|--help)
+    printf '%s\n' \
+      'Usage: gas [install-launcher|uninstall-launcher|launcher-status]' \
+      '' \
+      'With no argument, opens the GAS panel.'
+    exit
+    ;;
+  '')
+    ;;
+  *)
+    printf 'Unknown GAS command: %s\n' "$1" >&2
+    exit 2
+    ;;
+esac
+
+omarchy-shell -q "$plugin_id" show
 
 # GAS opens an existing layer-shell panel instead of creating a new toplevel.
 # Omarchy's app launcher otherwise waits for a window and leaves its generic

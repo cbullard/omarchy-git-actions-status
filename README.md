@@ -80,22 +80,14 @@ If needed, place it on the right side of the bar:
 omarchy bar put io.github.cbullard.github-actions --section right
 ```
 
-### Optional launcher
+### Launcher
 
-Install the included launcher entry to open GAS from `Super+Space` or a
-terminal:
+Open **Setup** and use the Launcher control at the top of the page. Select
+**Install launcher** to add a `Super+Space` entry searchable by **GAS** or
+**Git Actions Status**. This also installs the `gas` terminal command.
 
-```sh
-plugin_dir="$HOME/.config/omarchy/plugins/io.github.cbullard.github-actions"
-install -Dm755 "$plugin_dir/gas" "$HOME/.local/bin/gas"
-install -Dm644 "$plugin_dir/GAS.desktop" \
-  "$HOME/.local/share/applications/GAS.desktop"
-install -Dm644 "$plugin_dir/assets/gas-icon.png" \
-  "$HOME/.local/share/icons/hicolor/512x512/apps/io.github.cbullard.github-actions.png"
-```
-
-Search for **GAS** or **Git Actions Status** in the launcher. The `gas` command
-opens the same panel from a terminal.
+The control changes to **Remove launcher** after installation. If a plugin
+update includes newer launcher files, it changes to **Update launcher**.
 
 <p align="center">
   <img src="gas-launcher.png" alt="GAS in the Omarchy launcher" width="438">
@@ -108,14 +100,15 @@ omarchy plugin update io.github.cbullard.github-actions
 ```
 
 Updates keep your connected sources, selected repositories, tokens, and
-monitoring settings. If you installed the optional launcher, rerun its install
-commands above to update the launcher script, desktop entry, and icon.
+monitoring settings. After an update, Setup offers **Update launcher** when the
+installed launcher files have changed.
 
 ## Usage
 
-1. Open the fuel-can icon and select **Setup**. Choose a local project folder,
-   select a monitoring option, and add any GitHub token or Forgejo sources.
-   An authenticated GitHub CLI account is available automatically.
+1. Open the fuel-can icon and select **Setup**. Optionally install the launcher,
+   choose a local project folder, select a monitoring option, and add any
+   GitHub token or Forgejo sources. An authenticated GitHub CLI account is
+   available automatically.
 2. Open **Repos** and select the repositories to monitor.
 3. Open **Status** to view workflow runs. Select a run to open it on GitHub or
    Forgejo.
@@ -230,13 +223,17 @@ outside Git.
 ## Remove
 
 ```sh
-~/.config/omarchy/plugins/io.github.cbullard.github-actions/backend-go uninstall
-omarchy plugin remove io.github.cbullard.github-actions
+plugin_dir="$HOME/.config/omarchy/plugins/io.github.cbullard.github-actions"
+"$plugin_dir/backend-go" uninstall &&
+  "$plugin_dir/gas" uninstall-launcher &&
+  omarchy plugin remove io.github.cbullard.github-actions
 ```
 
-The first command removes only `pre-push` hooks managed by this plugin. Existing
-hooks are never altered. Removing the plugin does not delete its configuration
-or state files, so settings are retained if it is installed again.
+The backend command removes only `pre-push` hooks managed by GAS, and the
+launcher command removes the terminal command, desktop entry, and icon.
+Existing Git hooks are never altered. Removing GAS does not delete its
+configuration or state files, so settings are retained if it is installed
+again.
 
 ## Trademark
 

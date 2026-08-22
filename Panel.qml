@@ -15,6 +15,7 @@ Panel {
   property var hostWidget: null
 
   readonly property string backend: localPath(Qt.resolvedUrl("backend-go"))
+  readonly property string launcherScript: localPath(Qt.resolvedUrl("gas"))
   property string overallState: "idle"
   property string presentationState: "idle"
   property string lastFingerprint: ""
@@ -62,6 +63,8 @@ Panel {
   property string pendingRemoveSourceId: ""
   property string pendingRemoveSourceName: ""
   property bool helpOpen: false
+  property string launcherState: "not-installed"
+  property string launcherMessage: ""
   property bool externalFocusTrackingReady: false
   property string externalFocusAddress: ""
   property int externalFocusWorkspaceId: -1
@@ -274,6 +277,7 @@ Panel {
       appendKeyboardTarget(targets, repoPicker)
       for (i = 0; i < selectedRepoRepeater.count; i++) appendKeyboardTarget(targets, selectedRepoRepeater.itemAt(i))
     } else if (currentTab === "setup") {
+      appendKeyboardTarget(targets, launcherButton)
       appendKeyboardTarget(targets, rootField)
       appendKeyboardTarget(targets, browseButton)
       appendKeyboardTarget(targets, modeDropdown)
@@ -409,6 +413,22 @@ Panel {
         (event.modifiers & Qt.ShiftModifier) || event.key === Qt.Key_Backtab ? -1 : 1)
       event.accepted = true
     }
+  }
+
+  function checkLauncher() {
+    if (launcherProcess.running) return
+    launcherProcess.actionKind = "status"
+    launcherProcess.command = [launcherScript, "launcher-status"]
+    launcherProcess.running = true
+  }
+
+  function toggleLauncher() {
+    if (launcherProcess.running) return
+    launcherMessage = ""
+    launcherProcess.actionKind = launcherState === "installed" ? "remove" : "install"
+    launcherProcess.command = [launcherScript,
+      launcherState === "installed" ? "uninstall-launcher" : "install-launcher"]
+    launcherProcess.running = true
   }
 
   function keyboardInputBlocked() {
@@ -772,7 +792,10 @@ Panel {
     return urgent
   }
 
-  Component.onCompleted: loadConfig()
+  Component.onCompleted: {
+    loadConfig()
+    checkLauncher()
+  }
   onOpenedChanged: if (opened) {
     externalFocusTrackingReady = false
     externalFocusArmTimer.restart()
@@ -1020,6 +1043,38 @@ Panel {
     onExited: function(code) {
       if (code === 0) repoPicker.refresh()
       else root.errorText = "Could not save project folder"
+    }
+  }
+
+  Process {
+    id: launcherProcess
+    property string actionKind: ""
+    command: []
+    stdout: StdioCollector { id: launcherOutput; waitForEnd: true }
+    stderr: StdioCollector { id: launcherError; waitForEnd: true }
+    onExited: function(code) {
+      if (actionKind === "status") {
+        if (code === 0) {
+          var value = String(launcherOutput.text || "").trim()
+          root.launcherState = value === "installed" || value === "outdated"
+            ? value : "not-installed"
+        } else {
+          root.launcherState = "not-installed"
+          root.launcherMessage = String(launcherError.text || "Could not check launcher status").trim()
+        }
+        actionKind = ""
+        return
+      }
+
+      if (code === 0) {
+        root.launcherMessage = actionKind === "remove"
+          ? "Launcher removed." : "Launcher installed. Search for GAS with Super+Space."
+        actionKind = ""
+        Qt.callLater(root.checkLauncher)
+      } else {
+        root.launcherMessage = String(launcherError.text || "Could not update launcher").trim()
+        actionKind = ""
+      }
     }
   }
 
@@ -1386,6 +1441,71 @@ Panel {
           visible: root.currentTab === "setup"
           width: parent.width
           spacing: Style.spacing.lg
+
+          PanelSectionHeader {
+            text: "LAUNCHER"
+            foreground: root.foreground
+          }
+
+          Text {
+            width: parent.width
+            text: root.launcherState === "installed"
+              ? "Installed. Search for GAS with Super+Space or run gas from a terminal."
+              : root.launcherState === "outdated"
+              ? "A newer launcher script, desktop entry, or icon is available."
+              : "Install an app launcher entry and the gas terminal command."
+            color: root.launcherState === "installed"
+              ? root.successColor : Qt.darker(root.foreground, 1.3)
+            font.family: Style.font.family
+            font.pixelSize: Style.font.caption
+            wrapMode: Text.WordWrap
+          }
+
+          Button {
+            id: launcherButton
+            width: parent.width
+            text: launcherProcess.running
+              ? launcherProcess.actionKind === "status"
+              ? "Checking launcher…"
+              : launcherProcess.actionKind === "remove"
+              ? "Removing launcher…"
+              : "Installing launcher…"
+              : root.launcherState === "installed"
+              ? "Remove launcher"
+              : root.launcherState === "outdated"
+              ? "Update launcher"
+              : "Install launcher"
+            bordered: true
+            hasCursor: root.targetHasCursor(this)
+            foreground: root.launcherState === "installed"
+              ? root.successColor : root.foreground
+            enabled: !launcherProcess.running
+            onClicked: root.toggleLauncher()
+          }
+
+          Text {
+            visible: root.launcherMessage !== ""
+            width: parent.width
+            text: root.launcherMessage
+            color: root.launcherState === "installed"
+              ? root.successColor : root.foreground
+            font.family: Style.font.family
+            font.pixelSize: Style.font.caption
+            wrapMode: Text.WordWrap
+          }
+
+          Item {
+            width: parent.width
+            height: Style.spacing.lg
+
+            Rectangle {
+              anchors.left: parent.left
+              anchors.right: parent.right
+              anchors.verticalCenter: parent.verticalCenter
+              height: 1
+              color: Qt.darker(root.foreground, 1.8)
+            }
+          }
 
           PanelSectionHeader {
             text: "LOCAL PROJECT FOLDER"
