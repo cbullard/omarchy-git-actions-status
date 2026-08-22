@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -178,6 +179,18 @@ func TestRepositoryIDsForGiteaRemote(t *testing.T) {
 	}
 }
 
+func TestRepositoryIDsForGitLabRemoteWithNestedGroupAndBasePath(t *testing.T) {
+	config := defaultConfig()
+	config.Sources = append(config.Sources, Source{
+		ID: "gitlab-work", Type: "gitlab", Name: "Work GitLab",
+		BaseURL: "https://code.example.com/gitlab",
+	})
+	actual := repositoryIDsForRemote(config, "git@code.example.com:gitlab/group/subgroup/project.git")
+	if !reflect.DeepEqual(actual, []string{"gitlab-work:group/subgroup/project"}) {
+		t.Fatalf("repositoryIDsForRemote() = %#v", actual)
+	}
+}
+
 func TestRepositoryIDsForGitHubRemoteIncludesEveryGitHubSource(t *testing.T) {
 	config := defaultConfig()
 	config.Sources = append(config.Sources, Source{
@@ -235,6 +248,113 @@ func TestHostedActionsRequest(t *testing.T) {
 	}
 	if len(repositories) != 1 || repositories[0].Name != "owner/project" {
 		t.Fatalf("repositories = %#v", repositories)
+	}
+}
+
+func TestGitLabRequestPreservesEncodedProjectPath(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(response http.ResponseWriter, request *http.Request) {
+		if request.URL.EscapedPath() != "/gitlab/api/v4/projects/group%2Fsubgroup%2Fproject/pipelines" ||
+			request.URL.Query().Get("ref") != "main" {
+			t.Errorf("unexpected URL: %s", request.URL.String())
+		}
+		if request.Header.Get("PRIVATE-TOKEN") != "test-token" {
+			t.Errorf("PRIVATE-TOKEN = %q", request.Header.Get("PRIVATE-TOKEN"))
+		}
+		_ = json.NewEncoder(response).Encode([]gitlabPipeline{})
+	}))
+	defer server.Close()
+
+	var pipelines []gitlabPipeline
+	source := Source{Type: "gitlab", BaseURL: server.URL + "/gitlab"}
+	requestPath := "projects/" + url.PathEscape("group/subgroup/project") + "/pipelines?ref=main"
+	if err := gitlabRequest(source, "test-token", requestPath, &pipelines); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestGitLabAccessibleRepositories(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(response http.ResponseWriter, request *http.Request) {
+		query := request.URL.Query()
+		if request.URL.Path != "/api/v4/projects" || query.Get("membership") != "true" ||
+			query.Get("archived") != "false" || query.Get("simple") != "true" ||
+			query.Get("per_page") != "100" || query.Get("page") != "1" {
+			t.Errorf("unexpected URL: %s", request.URL.String())
+		}
+		_ = json.NewEncoder(response).Encode([]gitlabProject{
+			{PathWithNamespace: "group/subgroup/project", Visibility: "internal", LastActivityAt: "2026-08-22T10:00:00Z"},
+			{PathWithNamespace: "group/archived", Archived: true},
+		})
+	}))
+	defer server.Close()
+
+	source := Source{ID: "gitlab-work", Type: "gitlab", BaseURL: server.URL}
+	t.Setenv(sourceTokenEnvironmentName(source.ID), "test-token")
+	repositories, err := gitlabAccessibleRepositories(source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(repositories) != 1 || repositories[0].Name != "group/subgroup/project" ||
+		!repositories[0].Private || repositories[0].PushedAt != "2026-08-22T10:00:00Z" {
+		t.Fatalf("repositories = %#v", repositories)
+	}
+}
+
+func TestGitLabSourceConnection(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(response http.ResponseWriter, request *http.Request) {
+		if request.URL.Path != "/api/v4/user" {
+			t.Errorf("unexpected URL: %s", request.URL.String())
+		}
+		_ = json.NewEncoder(response).Encode(gitlabUser{Username: "gitlab-user"})
+	}))
+	defer server.Close()
+
+	source := Source{ID: "gitlab-work", Type: "gitlab", Name: "Work GitLab", BaseURL: server.URL}
+	status := testSource(source, "test-token")
+	if status.State != "connected" || status.User != "gitlab-user" {
+		t.Fatalf("status = %#v", status)
+	}
+}
+
+func TestGitLabPipelineState(t *testing.T) {
+	tests := map[string]string{
+		"created": "running", "waiting_for_resource": "running", "preparing": "running",
+		"waiting_for_callback": "running", "pending": "running", "running": "running",
+		"scheduled": "running", "manual": "running", "canceling": "running",
+		"success": "success", "failed": "failure", "canceled": "cancelled",
+		"skipped": "skipped", "": "none", "future": "error",
+	}
+	for status, expected := range tests {
+		if actual := gitlabPipelineState(status); actual != expected {
+			t.Errorf("gitlabPipelineState(%q) = %q, want %q", status, actual, expected)
+		}
+	}
+}
+
+func TestGitLabLatestPipeline(t *testing.T) {
+	repositoryPath := t.TempDir()
+	if output, err := exec.Command("git", "-C", repositoryPath, "init", "--quiet", "--initial-branch=main").CombinedOutput(); err != nil {
+		t.Fatalf("git init: %v: %s", err, output)
+	}
+	server := httptest.NewServer(http.HandlerFunc(func(response http.ResponseWriter, request *http.Request) {
+		if request.URL.EscapedPath() != "/api/v4/projects/group%2Fsubgroup%2Fproject/pipelines" ||
+			request.URL.Query().Get("ref") != "main" || request.URL.Query().Get("per_page") != "1" ||
+			request.URL.Query().Get("order_by") != "id" || request.URL.Query().Get("sort") != "desc" {
+			t.Errorf("unexpected URL: %s", request.URL.String())
+		}
+		_ = json.NewEncoder(response).Encode([]gitlabPipeline{{
+			ID: 91, Status: "success", Ref: "main", Name: "Build and test",
+			WebURL:    "https://gitlab.example/group/subgroup/project/-/pipelines/91",
+			CreatedAt: "2026-08-22T11:00:00Z", UpdatedAt: "2026-08-22T11:02:00Z",
+		}})
+	}))
+	defer server.Close()
+
+	source := Source{ID: "gitlab-work", Type: "gitlab", Name: "Work GitLab", BaseURL: server.URL}
+	t.Setenv(sourceTokenEnvironmentName(source.ID), "test-token")
+	run := gitlabLatestPipeline(source, "gitlab-work:group/subgroup/project", "group/subgroup/project", repositoryPath)
+	if run.State != "success" || run.ID != 91 || run.Workflow != "Build and test" ||
+		run.Branch != "main" || run.Conclusion != "success" || run.UpdatedAt != "2026-08-22T11:02:00Z" {
+		t.Fatalf("run = %#v", run)
 	}
 }
 

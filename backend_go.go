@@ -138,6 +138,28 @@ type hostedGitUser struct {
 	Username string `json:"username"`
 }
 
+type gitlabUser struct {
+	Username string `json:"username"`
+}
+
+type gitlabProject struct {
+	PathWithNamespace string `json:"path_with_namespace"`
+	Visibility        string `json:"visibility"`
+	Archived          bool   `json:"archived"`
+	LastActivityAt    string `json:"last_activity_at"`
+	UpdatedAt         string `json:"updated_at"`
+}
+
+type gitlabPipeline struct {
+	ID        int64  `json:"id"`
+	Status    string `json:"status"`
+	Ref       string `json:"ref"`
+	Name      string `json:"name"`
+	WebURL    string `json:"web_url"`
+	CreatedAt string `json:"created_at"`
+	UpdatedAt string `json:"updated_at"`
+}
+
 type ghWorkflowRun struct {
 	DatabaseID int64  `json:"databaseId"`
 	Status     string `json:"status"`
@@ -429,7 +451,7 @@ func repositoryIDsForRemote(current Config, remote string) []string {
 		}
 	}
 	for _, source := range current.Sources {
-		if source.Type != "forgejo" && source.Type != "gitea" {
+		if source.Type != "forgejo" && source.Type != "gitea" && source.Type != "gitlab" {
 			continue
 		}
 		if name := hostedGitName(source, remote); name != "" {
@@ -672,10 +694,14 @@ func clearSourceToken(sourceID string) {
 }
 
 func sourceTypeLabel(sourceType string) string {
-	if sourceType == "gitea" {
+	switch sourceType {
+	case "gitea":
 		return "Gitea"
+	case "gitlab":
+		return "GitLab"
+	default:
+		return "Forgejo"
 	}
-	return "Forgejo"
 }
 
 func hostedActionsURL(source Source, path string) (string, error) {
@@ -750,6 +776,99 @@ func hostedActionsAccessibleRepositories(source Source) ([]RemoteRepo, error) {
 	return repositories, nil
 }
 
+func gitlabURL(source Source, requestPath string) (string, error) {
+	base, err := url.Parse(strings.TrimRight(source.BaseURL, "/"))
+	if err != nil || base.Scheme == "" || base.Host == "" {
+		return "", errors.New("GitLab instance URL must be an absolute HTTP or HTTPS URL")
+	}
+	if base.Scheme != "http" && base.Scheme != "https" {
+		return "", errors.New("GitLab instance URL must use HTTP or HTTPS")
+	}
+	relative, err := url.Parse(strings.TrimLeft(requestPath, "/"))
+	if err != nil {
+		return "", err
+	}
+	escapedPath := strings.TrimRight(base.EscapedPath(), "/") + "/api/v4/" + strings.TrimLeft(relative.EscapedPath(), "/")
+	decodedPath, err := url.PathUnescape(escapedPath)
+	if err != nil {
+		return "", err
+	}
+	base.Path = decodedPath
+	base.RawPath = escapedPath
+	base.RawQuery = relative.RawQuery
+	base.Fragment = ""
+	return base.String(), nil
+}
+
+func gitlabRequest(source Source, token, requestPath string, target any) error {
+	requestURL, err := gitlabURL(source, requestPath)
+	if err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
+	defer cancel()
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, requestURL, nil)
+	if err != nil {
+		return err
+	}
+	request.Header.Set("Accept", "application/json")
+	request.Header.Set("PRIVATE-TOKEN", token)
+	response, err := http.DefaultClient.Do(request)
+	if err != nil {
+		return err
+	}
+	defer response.Body.Close()
+	if response.StatusCode < 200 || response.StatusCode >= 300 {
+		body, _ := io.ReadAll(io.LimitReader(response.Body, 4096))
+		message := strings.TrimSpace(string(body))
+		if message == "" {
+			message = response.Status
+		}
+		return fmt.Errorf("GitLab request failed: %s", message)
+	}
+	return json.NewDecoder(io.LimitReader(response.Body, 8<<20)).Decode(target)
+}
+
+func gitlabAccessibleRepositories(source Source) ([]RemoteRepo, error) {
+	token, err := lookupSourceToken(source.ID)
+	if err != nil {
+		return nil, err
+	}
+	repositories := []RemoteRepo{}
+	for page := 1; page <= 20; page++ {
+		query := url.Values{
+			"archived":   []string{"false"},
+			"membership": []string{"true"},
+			"order_by":   []string{"last_activity_at"},
+			"page":       []string{strconv.Itoa(page)},
+			"per_page":   []string{"100"},
+			"simple":     []string{"true"},
+			"sort":       []string{"desc"},
+		}
+		var items []gitlabProject
+		if err := gitlabRequest(source, token, "projects?"+query.Encode(), &items); err != nil {
+			return nil, err
+		}
+		for _, project := range items {
+			if project.Archived || project.PathWithNamespace == "" {
+				continue
+			}
+			pushedAt := project.LastActivityAt
+			if pushedAt == "" {
+				pushedAt = project.UpdatedAt
+			}
+			repositories = append(repositories, RemoteRepo{
+				Name: project.PathWithNamespace, Private: project.Visibility != "public",
+				PushedAt: pushedAt, UpdatedAt: project.UpdatedAt,
+			})
+		}
+		if len(items) < 100 {
+			break
+		}
+	}
+	return repositories, nil
+}
+
 func repositoriesForSource(source Source) ([]RemoteRepo, error) {
 	switch source.Type {
 	case "github":
@@ -759,6 +878,8 @@ func repositoriesForSource(source Source) ([]RemoteRepo, error) {
 		return githubAccessibleRepositories()
 	case "forgejo", "gitea":
 		return hostedActionsAccessibleRepositories(source)
+	case "gitlab":
+		return gitlabAccessibleRepositories(source)
 	default:
 		return nil, fmt.Errorf("unsupported source type: %s", source.Type)
 	}
@@ -795,6 +916,24 @@ func testSource(source Source, token string) SourceStatus {
 		}
 		result.State = "connected"
 		result.User = strings.TrimSpace(stdout)
+		return result
+	}
+	if source.Type == "gitlab" {
+		if token == "" {
+			var err error
+			token, err = lookupSourceToken(source.ID)
+			if err != nil {
+				result.Error = err.Error()
+				return result
+			}
+		}
+		var user gitlabUser
+		if err := gitlabRequest(source, token, "user", &user); err != nil {
+			result.Error = err.Error()
+			return result
+		}
+		result.State = "connected"
+		result.User = user.Username
 		return result
 	}
 	if source.Type != "forgejo" && source.Type != "gitea" {
@@ -874,8 +1013,8 @@ func sourceSlug(prefix, value string) string {
 }
 
 func saveHostedActionsSource(current *Config, sourceType, sourceID, name, baseURL, token string) (SourceStatus, error) {
-	if sourceType != "forgejo" && sourceType != "gitea" {
-		return SourceStatus{}, errors.New("Unsupported hosted Actions source type")
+	if sourceType != "forgejo" && sourceType != "gitea" && sourceType != "gitlab" {
+		return SourceStatus{}, errors.New("Unsupported hosted CI source type")
 	}
 	provider := sourceTypeLabel(sourceType)
 	name = strings.TrimSpace(name)
@@ -1357,6 +1496,80 @@ func hostedActionsLatestRun(source Source, repoID, repository, localPath string)
 	}
 }
 
+func gitlabPipelineState(status string) string {
+	status = strings.ToLower(strings.TrimSpace(status))
+	switch status {
+	case "created", "waiting_for_resource", "preparing", "waiting_for_callback", "pending", "running", "scheduled", "manual", "canceling":
+		return "running"
+	case "success":
+		return "success"
+	case "failed":
+		return "failure"
+	case "canceled":
+		return "cancelled"
+	case "skipped":
+		return "skipped"
+	case "":
+		return "none"
+	default:
+		return "error"
+	}
+}
+
+func gitlabLatestPipeline(source Source, repoID, repository, localPath string) WorkflowRun {
+	branch := currentBranch(localPath)
+	token, err := lookupSourceToken(source.ID)
+	if err != nil {
+		return WorkflowRun{RepoID: repoID, Repo: repository, SourceID: source.ID, SourceName: source.Name,
+			State: "error", Error: err.Error(), Branch: branch}
+	}
+	if len(strings.Split(repository, "/")) < 2 {
+		return WorkflowRun{RepoID: repoID, Repo: repository, SourceID: source.ID, SourceName: source.Name,
+			State: "error", Error: "Project must use namespace/path format", Branch: branch}
+	}
+	query := url.Values{
+		"order_by": []string{"id"},
+		"per_page": []string{"1"},
+		"sort":     []string{"desc"},
+	}
+	if branch != "" {
+		query.Set("ref", branch)
+	}
+	requestPath := fmt.Sprintf("projects/%s/pipelines?%s", url.PathEscape(repository), query.Encode())
+	var pipelines []gitlabPipeline
+	if err := gitlabRequest(source, token, requestPath, &pipelines); err != nil {
+		return WorkflowRun{RepoID: repoID, Repo: repository, SourceID: source.ID, SourceName: source.Name,
+			State: "error", Error: err.Error(), Branch: branch}
+	}
+	if len(pipelines) == 0 {
+		return WorkflowRun{RepoID: repoID, Repo: repository, SourceID: source.ID, SourceName: source.Name,
+			State: "none", Branch: branch}
+	}
+	pipeline := pipelines[0]
+	if pipeline.Ref != "" {
+		branch = pipeline.Ref
+	}
+	workflow := pipeline.Name
+	if workflow == "" {
+		workflow = "Pipeline"
+	}
+	updatedAt := pipeline.UpdatedAt
+	if updatedAt == "" {
+		updatedAt = pipeline.CreatedAt
+	}
+	state := gitlabPipelineState(pipeline.Status)
+	conclusion := ""
+	if state != "running" && state != "none" {
+		conclusion = pipeline.Status
+	}
+	return WorkflowRun{
+		RepoID: repoID, Repo: repository, SourceID: source.ID, SourceName: source.Name,
+		ID: pipeline.ID, State: state, Status: pipeline.Status, Conclusion: conclusion,
+		Workflow: workflow, Branch: branch, Title: pipeline.Name,
+		URL: pipeline.WebURL, UpdatedAt: updatedAt,
+	}
+}
+
 func latestRun(current Config, repoID, localPath string) WorkflowRun {
 	sourceID, repository := splitRepositoryID(repoID)
 	source, exists := sourceByID(current, sourceID)
@@ -1372,6 +1585,8 @@ func latestRun(current Config, repoID, localPath string) WorkflowRun {
 		return githubLatestRun(source, repoID, repository, localPath)
 	case "forgejo", "gitea":
 		return hostedActionsLatestRun(source, repoID, repository, localPath)
+	case "gitlab":
+		return gitlabLatestPipeline(source, repoID, repository, localPath)
 	default:
 		return WorkflowRun{RepoID: repoID, Repo: repository, SourceID: sourceID, SourceName: source.Name,
 			State: "error", Error: "Unsupported source type"}
@@ -1715,6 +1930,19 @@ func execute(arguments []string) error {
 			return err
 		}
 		status, err := saveHostedActionsSource(&current, "gitea", arguments[1], arguments[2], arguments[3], token)
+		if err != nil {
+			return err
+		}
+		return printJSON(status)
+	case "save-gitlab-source":
+		if len(arguments) < 4 {
+			return errors.New("source id, name, and instance URL are required")
+		}
+		token, err := readSecret(os.Stdin)
+		if err != nil {
+			return err
+		}
+		status, err := saveHostedActionsSource(&current, "gitlab", arguments[1], arguments[2], arguments[3], token)
 		if err != nil {
 			return err
 		}

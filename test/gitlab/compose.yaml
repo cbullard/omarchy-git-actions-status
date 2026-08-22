@@ -1,0 +1,63 @@
+name: omarchy-github-actions-gitlab
+
+services:
+  gitlab:
+    image: docker.io/gitlab/gitlab-ce:19.2.2-ce.0
+    hostname: gitlab.localhost
+    environment:
+      GITLAB_ROOT_PASSWORD: "${GITLAB_ROOT_PASSWORD}"
+      GITLAB_OMNIBUS_CONFIG: |
+        external_url 'http://gitlab.localhost:3200'
+        gitlab_rails['initial_root_password'] = ENV['GITLAB_ROOT_PASSWORD']
+        gitlab_rails['gitlab_shell_ssh_port'] = 2224
+        gitlab_rails['signup_enabled'] = false
+        gitlab_rails['usage_ping_enabled'] = false
+        puma['worker_processes'] = 0
+        sidekiq['concurrency'] = 10
+        prometheus_monitoring['enable'] = false
+        gitlab_rails['env'] = {
+          'MALLOC_CONF' => 'dirty_decay_ms:1000,muzzy_decay_ms:1000'
+        }
+    networks:
+      gitlab:
+        aliases:
+          - gitlab.localhost
+    ports:
+      - 127.0.0.1:3200:3200
+      - "[::1]:3200:3200"
+      - 127.0.0.1:2224:22
+      - "[::1]:2224:22"
+    volumes:
+      - gitlab-config:/etc/gitlab
+      - gitlab-logs:/var/log/gitlab
+      - gitlab-data:/var/opt/gitlab
+    shm_size: 256m
+    healthcheck:
+      test: [CMD, curl, --fail, --silent, --max-time, "10", http://localhost:3200/-/health]
+      interval: 10s
+      timeout: 10s
+      retries: 90
+      start_period: 5m
+    restart: unless-stopped
+
+  runner:
+    image: docker.io/gitlab/gitlab-runner:alpine-v19.2.2
+    depends_on:
+      gitlab:
+        condition: service_healthy
+        restart: true
+    networks:
+      - gitlab
+    volumes:
+      - ./state/runner:/etc/gitlab-runner
+      - /var/run/docker.sock:/var/run/docker.sock
+    restart: unless-stopped
+
+networks:
+  gitlab:
+    name: omarchy-github-actions-gitlab
+
+volumes:
+  gitlab-config:
+  gitlab-logs:
+  gitlab-data:

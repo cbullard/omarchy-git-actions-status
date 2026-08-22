@@ -46,10 +46,22 @@ infrastructure secrets to this file.
 
 ## GitLab
 
-- [ ] Develop GitLab support on a separate branch after publishing the completed
+- [x] Develop GitLab support on a separate branch after publishing the completed
   local Gitea milestone; keep provider implementations isolated.
-- [ ] Introduce a GitLab pipeline adapter for GitLab.com and self-managed
+- [x] Introduce a GitLab pipeline adapter for GitLab.com and self-managed
   instances without exposing provider-specific terminology in the shared model.
+- [x] Add keyring-backed GitLab personal access tokens, current-user connection
+  tests, member-project discovery, nested-group remote matching, and normalized
+  latest-pipeline status.
+- [x] Add GitLab source creation and editing to Setup, including server URL and
+  `read_api` scope guidance.
+- [x] Verify the self-managed GAS flow through connection, private-project
+  discovery, repository selection, pipeline links, and a live normalized
+  running-to-success transition.
+- [x] Validate against a self-managed GitLab CE instance and a pushed
+  runner-backed pipeline before release.
+- [ ] Validate GitLab.com, current-branch filtering from a matched local clone,
+  and completion notifications before release.
 
 ## Documentation and release
 
@@ -61,7 +73,7 @@ infrastructure secrets to this file.
 - [x] Document only providers that have been tested end to end locally.
 - [x] Add source-specific setup and dependency instructions.
 - [x] Update the README after implementation is underway.
-- [ ] Push the committed Gitea milestone and create the GitLab feature branch
+- [x] Push the committed Gitea milestone and create the GitLab feature branch
   from a clean `main`.
 - [ ] Re-run clean installation and removal tests before publishing provider
   support.

@@ -5,9 +5,9 @@
 # Git Actions Status for Omarchy
 
 An Omarchy Quattro bar widget for monitoring GitHub Actions, Forgejo Actions,
-and Gitea Actions across selected repositories. GitHub and any number of
-self-hosted Forgejo or Gitea instances can be connected and monitored at the
-same time.
+Gitea Actions, and GitLab CI/CD pipelines across selected repositories. GitHub
+and any number of self-hosted Forgejo, Gitea, or GitLab instances can be
+connected and monitored at the same time.
 
 ## Screenshot
 
@@ -17,7 +17,7 @@ same time.
 
 - Theme-aware fuel-can status indicator in the Omarchy bar
 - Status, Repos, and Setup tabs with mouse and keyboard navigation
-- Simultaneous GitHub CLI, GitHub token, Forgejo, and Gitea sources
+- Simultaneous GitHub CLI, GitHub token, Forgejo, Gitea, and GitLab sources
 - Local Git repository discovery, multi-remote matching, and current-branch
   awareness
 - Searchable repository selection across all connected sources
@@ -46,7 +46,7 @@ remains readable. Theme-dependent colors may differ from the examples above.
 - Omarchy Quattro
 - `gh`, when using the built-in GitHub CLI source
 - `git`
-- `secret-tool` when adding token, Forgejo, or Gitea sources (provided by
+- `secret-tool` when adding token, Forgejo, Gitea, or GitLab sources (provided by
   libsecret on Omarchy)
 
 Selected repositories must have an Actions workflow before a push can progress
@@ -68,6 +68,11 @@ scope, which includes write access. The `workflow` scope is not required.
 
 Forgejo and Gitea sources use an access token for their instance. GAS stores it
 in the desktop keyring and uses it only to read repositories and workflow runs.
+
+GitLab sources use a personal access token with the `read_api` scope. Enter the
+GitLab server address, including `https://gitlab.com` for GitLab.com or the base
+URL of a self-managed instance. GAS stores the token in the desktop keyring and
+uses it only to read projects and pipelines.
 
 ## Install
 
@@ -110,17 +115,17 @@ installed launcher files have changed.
 
 1. Open the fuel-can icon and select **Setup**. Optionally install the launcher,
    choose a local project folder, select a monitoring option, and add any
-   GitHub token, Forgejo, or Gitea sources. An authenticated GitHub CLI account
-   is available automatically.
+   GitHub token, Forgejo, Gitea, or GitLab sources. An authenticated GitHub CLI
+   account is available automatically.
 2. Open **Repos** and select the repositories to monitor.
 3. Open **Status** to view workflow runs. Select a run to open it on GitHub or
-   Forgejo, or Gitea.
+   Forgejo, Gitea, or GitLab.
 
-GAS can monitor GitHub, Forgejo, and Gitea sources together, including multiple
-GitHub accounts and self-hosted instances. Repositories with the same
-`owner/name` remain separate when they come from different sources. Local
-repositories show the checked-out branch; remote-only repositories show their
-latest run.
+GAS can monitor GitHub, Forgejo, Gitea, and GitLab sources together, including
+multiple GitHub accounts and self-hosted instances. Repositories with the same
+namespace and name remain separate when they come from different sources.
+Local repositories show the checked-out branch; remote-only repositories show
+their latest run or pipeline.
 
 Open **?** in the panel for keyboard shortcuts. Right-click the bar icon to
 refresh without opening GAS.
@@ -160,8 +165,8 @@ If you connect through GitHub CLI, `gh` continues to manage and protect that
 login. Adding a token-based GitHub connection does not change the account
 currently used by GitHub CLI.
 
-GitHub, Forgejo, and Gitea tokens entered in GAS are passed directly to its
-backend over standard input. They are not placed in process arguments or
+GitHub, Forgejo, Gitea, and GitLab tokens entered in GAS are passed directly to
+its backend over standard input. They are not placed in process arguments or
 written to the GAS configuration file. Tokens are stored in your desktop
 keyring through the Linux Secret Service.
 
@@ -187,11 +192,11 @@ It does not contain access tokens.
 
 ### Network connections
 
-Token-based GitHub sources connect directly to `api.github.com`. Forgejo and
-Gitea sources connect to the server address entered during setup. HTTPS
-certificates are validated normally. GAS warns before saving a non-local source
-that uses plain HTTP because its access token would not be protected by TLS.
-Local test servers can use HTTP because their traffic does not leave the
+Token-based GitHub sources connect directly to `api.github.com`. Forgejo,
+Gitea, and GitLab sources connect to the server address entered during setup.
+HTTPS certificates are validated normally. GAS warns before saving a non-local
+source that uses plain HTTP because its access token would not be protected by
+TLS. Local test servers can use HTTP because their traffic does not leave the
 machine; remote servers should use HTTPS.
 
 ## Development
@@ -212,18 +217,21 @@ Omarchy.
 
 ### Local integration environments
 
-Loopback-only Forgejo and Gitea servers with Actions runners are available for
-developing and testing self-hosted provider support without a VPS:
+Loopback-only Forgejo, Gitea, and GitLab servers with CI runners are available
+for developing and testing self-hosted provider support without a VPS:
 
 ```sh
 ./test/forgejo/manage.sh up
 ./test/forgejo/manage.sh smoke
 ./test/gitea/manage.sh up
 ./test/gitea/manage.sh smoke
+./test/gitlab/manage.sh up
+./test/gitlab/manage.sh smoke
 ```
 
 See [`test/forgejo/README.md`](test/forgejo/README.md) and
-[`test/gitea/README.md`](test/gitea/README.md) for credentials, service
+[`test/gitea/README.md`](test/gitea/README.md), and
+[`test/gitlab/README.md`](test/gitlab/README.md) for credentials, service
 management, and reset commands. Generated credentials and instance data stay
 outside Git.
 

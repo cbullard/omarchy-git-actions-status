@@ -190,11 +190,12 @@ Panel {
       if (source.authMode === "token") return "GitHub token authentication"
       return "GitHub CLI authentication"
     }
-    return String(source.baseUrl || (source.type === "gitea" ? "Gitea" : "Forgejo"))
+    return String(source.baseUrl || (source.type === "gitlab" ? "GitLab"
+      : source.type === "gitea" ? "Gitea" : "Forgejo"))
   }
 
   function sourceIsEditable(source) {
-    return source.type === "forgejo" || source.type === "gitea"
+    return source.type === "forgejo" || source.type === "gitea" || source.type === "gitlab"
       || (source.type === "github" && source.authMode === "token")
   }
 
@@ -588,6 +589,9 @@ Panel {
         sourceNameDraft.trim()]
     else if (sourceTypeDraft === "gitea")
       sourceActionProcess.command = [backend, "save-gitea-source", editingSourceId,
+        sourceNameDraft.trim(), sourceUrlDraft.trim()]
+    else if (sourceTypeDraft === "gitlab")
+      sourceActionProcess.command = [backend, "save-gitlab-source", editingSourceId,
         sourceNameDraft.trim(), sourceUrlDraft.trim()]
     else
       sourceActionProcess.command = [backend, "save-source", editingSourceId,
@@ -1941,7 +1945,8 @@ Panel {
                 { value: "", label: "Select source" },
                 { value: "github-token", label: "GitHub" },
                 { value: "forgejo", label: "Forgejo" },
-                { value: "gitea", label: "Gitea" }
+                { value: "gitea", label: "Gitea" },
+                { value: "gitlab", label: "GitLab" }
               ]
               foreground: root.foreground
               hasCursor: root.targetHasCursor(this)
@@ -1965,7 +1970,8 @@ Panel {
               Text {
                 width: parent.width
                 text: root.sourceTypeDraft === "github-token" ? "GitHub"
-                  : root.sourceTypeDraft === "gitea" ? "Gitea" : "Forgejo"
+                  : root.sourceTypeDraft === "gitea" ? "Gitea"
+                  : root.sourceTypeDraft === "gitlab" ? "GitLab" : "Forgejo"
                 color: root.foreground
                 font.family: Style.font.family
                 font.pixelSize: Style.font.body
@@ -1990,6 +1996,8 @@ Panel {
                   ? "e.g. Work GitHub"
                   : root.sourceTypeDraft === "gitea"
                   ? "e.g. Local Gitea"
+                  : root.sourceTypeDraft === "gitlab"
+                  ? "e.g. Work GitLab"
                   : "e.g. Local Forgejo"
                 foreground: root.foreground
                 hasCursor: root.targetHasCursor(this)
@@ -2000,6 +2008,7 @@ Panel {
 
             Column {
               visible: root.sourceTypeDraft === "forgejo" || root.sourceTypeDraft === "gitea"
+                || root.sourceTypeDraft === "gitlab"
               width: parent.width
               spacing: Style.spacing.xs
 
@@ -2014,6 +2023,8 @@ Panel {
                 text: root.sourceUrlDraft
                 placeholderText: root.sourceTypeDraft === "gitea"
                   ? "http://gitea.localhost:3100"
+                  : root.sourceTypeDraft === "gitlab"
+                  ? "https://gitlab.com"
                   : "http://forgejo.localhost:3000"
                 foreground: root.foreground
                 hasCursor: root.targetHasCursor(this)
@@ -2061,6 +2072,16 @@ Panel {
               visible: root.sourceTypeDraft === "github-token"
               width: parent.width
               text: "Use a fine-grained token with Actions: read access for the repositories you want to monitor. The token is stored in the desktop keyring."
+              color: Qt.darker(root.foreground, 1.3)
+              font.family: Style.font.family
+              font.pixelSize: Style.font.caption
+              wrapMode: Text.WordWrap
+            }
+
+            Text {
+              visible: root.sourceTypeDraft === "gitlab"
+              width: parent.width
+              text: "Use a personal access token with the read_api scope. The token is stored in the desktop keyring."
               color: Qt.darker(root.foreground, 1.3)
               font.family: Style.font.family
               font.pixelSize: Style.font.caption
