@@ -24,7 +24,7 @@ infrastructure secrets to this file.
   success, failure, and idle states.
 - [ ] Test push discovery, scheduled polling, manual refresh, notifications, run
   links, reinstall, and safe removal against the self-hosted provider.
-- Validate the finished provider against a VPS-hosted instance before release.
+- [ ] Validate the finished provider against a VPS-hosted instance before release.
 
 ## Gitea
 
@@ -40,11 +40,14 @@ infrastructure secrets to this file.
   normalized status, run links, and persisted server and runner state.
 - [x] Verify the complete panel flow, push-trigger detection, scheduled polling,
   notifications, and safe source removal with Gitea selected in GAS.
+- [x] Handle active Gitea runs whose API response uses Unix-epoch placeholder
+  completion timestamps, and verify the live running-to-success transition.
 - [ ] Validate against an independently hosted Gitea instance before release.
 
 ## GitLab
 
-- [ ] Develop GitLab support on a separate branch after Gitea validation.
+- [ ] Develop GitLab support on a separate branch after publishing the completed
+  local Gitea milestone; keep provider implementations isolated.
 - [ ] Introduce a GitLab pipeline adapter for GitLab.com and self-managed
   instances without exposing provider-specific terminology in the shared model.
 
@@ -55,8 +58,12 @@ infrastructure secrets to this file.
 - [x] Keep GitHub token sources independent from the active `gh` account by
   querying the GitHub REST API directly.
 
-- Document only providers that have been tested end to end.
+- [x] Document only providers that have been tested end to end locally.
 - [x] Add source-specific setup and dependency instructions.
 - [x] Update the README after implementation is underway.
-- Re-run clean installation and removal tests before publishing provider
+- [ ] Push the committed Gitea milestone and create the GitLab feature branch
+  from a clean `main`.
+- [ ] Re-run clean installation and removal tests before publishing provider
   support.
+- [ ] Validate the release candidate on independently hosted Forgejo and Gitea
+  instances.
