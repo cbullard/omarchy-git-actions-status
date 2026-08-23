@@ -11,7 +11,7 @@ connected and monitored at the same time.
 
 ## Screenshot
 
-![GAS status panel showing successful runs from Forgejo, GitLab, and Gitea](gas-app.png)
+![GAS status panel showing Forgejo, GitLab, Gitea, and GitHub repositories](gas-app.png)
 
 ## Features
 
