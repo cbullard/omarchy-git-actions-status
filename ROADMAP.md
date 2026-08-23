@@ -60,8 +60,15 @@ infrastructure secrets to this file.
   running-to-success transition.
 - [x] Validate against a self-managed GitLab CE instance and a pushed
   runner-backed pipeline before release.
-- [ ] Validate GitLab.com, current-branch filtering from a matched local clone,
-  and completion notifications before release.
+- [x] Commit GitLab support on `feat/gitlab-support` and push commit `657fc8f`
+  to `origin/feat/gitlab-support`.
+- [ ] Resume the GitLab.com smoke test by creating a temporary private
+  `gas-smoke-test` project initialized with a README, adding a small successful
+  pipeline, and connecting it to GAS with a personal access token limited to
+  the `read_api` scope.
+- [ ] Verify GitLab.com project discovery, repository selection, pipeline status
+  and link handling, current-branch filtering from a matched local clone, and
+  completion notifications before release.
 
 ## Documentation and release
 
