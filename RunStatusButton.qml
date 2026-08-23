@@ -6,9 +6,11 @@ Button {
   id: root
 
   property string repository: ""
+  property string providerIcon: ""
   property string branch: ""
   property string statusText: ""
   property color statusColor: foreground
+  readonly property real providerIconWidth: root.fontSize * 1.75
 
   text: ""
   leftAlign: true
@@ -24,15 +26,30 @@ Button {
     anchors.rightMargin: root.horizontalPadding + Style.normalBorderWidth
     spacing: Style.spacing.xs
 
-    Text {
+    Row {
       width: parent.width
-      text: root.repository
-      color: root.foreground
-      font.family: root.fontFamily
-      font.pixelSize: root.fontSize
-      font.bold: true
-      elide: Text.ElideLeft
-      maximumLineCount: 1
+      spacing: Style.spacing.xs
+
+      Text {
+        width: root.providerIconWidth
+        text: root.providerIcon
+        color: root.foreground
+        font.family: root.fontFamily
+        font.pixelSize: root.fontSize
+        horizontalAlignment: Text.AlignLeft
+        maximumLineCount: 1
+      }
+
+      Text {
+        width: parent.width - root.providerIconWidth - parent.spacing
+        text: root.repository
+        color: root.foreground
+        font.family: root.fontFamily
+        font.pixelSize: root.fontSize
+        font.bold: true
+        elide: Text.ElideLeft
+        maximumLineCount: 1
+      }
     }
 
     Text {

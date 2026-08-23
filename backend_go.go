@@ -26,6 +26,7 @@ import (
 type Config struct {
 	Roots                 []string          `json:"roots"`
 	Selected              []string          `json:"selected"`
+	Paused                []string          `json:"paused"`
 	LocalRepos            map[string]string `json:"localRepos"`
 	Sources               []Source          `json:"sources"`
 	MonitoringMode        string            `json:"monitoringMode"`
@@ -229,7 +230,7 @@ func triggerPath() string {
 
 func defaultConfig() Config {
 	return Config{
-		Roots: []string{}, Selected: []string{}, LocalRepos: map[string]string{},
+		Roots: []string{}, Selected: []string{}, Paused: []string{}, LocalRepos: map[string]string{},
 		Sources:        []Source{{ID: "github", Type: "github", Name: "GitHub", AuthMode: "cli"}},
 		MonitoringMode: "hybrid", PollingInterval: 120,
 		ActivePollingInterval: 15, PushDetectionTimeout: 90,
@@ -242,6 +243,9 @@ func normalizeConfig(value *Config) {
 	}
 	if value.Selected == nil {
 		value.Selected = []string{}
+	}
+	if value.Paused == nil {
+		value.Paused = []string{}
 	}
 	if value.LocalRepos == nil {
 		value.LocalRepos = map[string]string{}
@@ -280,6 +284,12 @@ func normalizeConfig(value *Config) {
 			value.Selected[index] = "github:" + repository
 		}
 	}
+	for index, repository := range value.Paused {
+		if !strings.Contains(repository, ":") {
+			value.Paused[index] = "github:" + repository
+		}
+	}
+	value.Paused = selectedSubset(value.Paused, value.Selected)
 	migratedLocal := map[string]string{}
 	for repository, path := range value.LocalRepos {
 		if !strings.Contains(repository, ":") {
@@ -1152,6 +1162,13 @@ func removeSource(current *Config, sourceID string) error {
 		}
 	}
 	current.Selected = selected
+	paused := current.Paused[:0]
+	for _, repository := range current.Paused {
+		if !strings.HasPrefix(repository, prefix) {
+			paused = append(paused, repository)
+		}
+	}
+	current.Paused = paused
 	for repository := range current.LocalRepos {
 		if strings.HasPrefix(repository, prefix) {
 			delete(current.LocalRepos, repository)
@@ -1626,6 +1643,25 @@ func pushMonitoringEnabled(current Config) bool {
 	return current.MonitoringMode == "push" || current.MonitoringMode == "hybrid"
 }
 
+func pausedRepositorySet(current Config) map[string]bool {
+	paused := map[string]bool{}
+	for _, repository := range current.Paused {
+		paused[repository] = true
+	}
+	return paused
+}
+
+func activeRepositoryIDs(current Config) []string {
+	paused := pausedRepositorySet(current)
+	active := make([]string, 0, len(current.Selected))
+	for _, repository := range current.Selected {
+		if !paused[repository] {
+			active = append(active, repository)
+		}
+	}
+	return active
+}
+
 func prePushHookPath(repositoryPath string) string {
 	stdout, _, err := runCommand(4*time.Second, "git", "-C", repositoryPath, "rev-parse", "--git-path", "hooks/pre-push")
 	if err != nil {
@@ -1649,7 +1685,7 @@ func managedHookContent(backendPath, repositoryPath string) string {
 func inspectHooks(current Config) HookStatus {
 	result := HookStatus{Installed: []string{}, Conflicts: []string{}}
 	selected := map[string]bool{}
-	for _, repository := range current.Selected {
+	for _, repository := range activeRepositoryIDs(current) {
 		selected[repository] = true
 	}
 	for repository, repositoryPath := range current.LocalRepos {
@@ -1682,7 +1718,7 @@ func syncHooks(current Config) (HookStatus, error) {
 	}
 	backendPath, _ = filepath.Abs(backendPath)
 	selected := map[string]bool{}
-	for _, repository := range current.Selected {
+	for _, repository := range activeRepositoryIDs(current) {
 		selected[repository] = true
 	}
 	repositoriesByPath := map[string][]string{}
@@ -1741,7 +1777,7 @@ func triggerRemote(current Config, repositoryPath, remoteName, remoteURL string)
 		}
 	}
 	selected := map[string]bool{}
-	for _, repository := range current.Selected {
+	for _, repository := range activeRepositoryIDs(current) {
 		selected[repository] = true
 	}
 	for _, repository := range repositoryIDsForRemote(current, remoteURL) {
@@ -1768,10 +1804,10 @@ func configOutput(current Config) ConfigOutput {
 
 func completionNotificationArgs(item WorkflowRun) []string {
 	urgency := "critical"
-	title := "Git Actions Status: Failed"
+	title := "GAS: Failed"
 	if item.State == "success" {
 		urgency = "normal"
-		title = "Git Actions Status: Passed"
+		title = "GAS: Passed"
 	}
 
 	arguments := []string{
@@ -1783,7 +1819,11 @@ func completionNotificationArgs(item WorkflowRun) []string {
 	if item.URL != "" {
 		arguments = append(arguments, "--exec", "xdg-open "+shellQuote(item.URL))
 	}
-	details := fmt.Sprintf("%s · %s", item.Repo, item.Workflow)
+	details := item.Repo
+	if item.Branch != "" {
+		details += " · " + item.Branch
+	}
+	details += " · " + item.Workflow
 	if item.SourceName != "" {
 		details = item.SourceName + " · " + details
 	}
@@ -1817,11 +1857,15 @@ func status() StatusResult {
 	if len(current.Selected) == 0 {
 		return StatusResult{State: "idle", Runs: []WorkflowRun{}, Message: "Choose repositories to watch"}
 	}
+	active := activeRepositoryIDs(current)
+	if len(active) == 0 {
+		return StatusResult{State: "idle", Runs: []WorkflowRun{}, Message: "All selected repositories are paused"}
+	}
 
-	runs := make([]WorkflowRun, len(current.Selected))
+	runs := make([]WorkflowRun, len(active))
 	workers := 4
-	if len(current.Selected) < workers {
-		workers = len(current.Selected)
+	if len(active) < workers {
+		workers = len(active)
 	}
 	jobs := make(chan int)
 	var group sync.WaitGroup
@@ -1830,12 +1874,12 @@ func status() StatusResult {
 		go func() {
 			defer group.Done()
 			for index := range jobs {
-				repository := current.Selected[index]
+				repository := active[index]
 				runs[index] = latestRun(current, repository, current.LocalRepos[repository])
 			}
 		}()
 	}
-	for index := range current.Selected {
+	for index := range active {
 		jobs <- index
 	}
 	close(jobs)
@@ -1847,8 +1891,22 @@ func status() StatusResult {
 	sendCompletionNotifications(runs)
 	return StatusResult{
 		State: aggregateState(runs), Runs: runs,
-		Message: fmt.Sprintf("Watching %d repositories", len(current.Selected)),
+		Message: fmt.Sprintf("Watching %d repositories", len(active)),
 	}
+}
+
+func selectedSubset(values, selected []string) []string {
+	allowed := map[string]bool{}
+	for _, repository := range selected {
+		allowed[repository] = true
+	}
+	subset := make([]string, 0, len(values))
+	for _, repository := range values {
+		if allowed[repository] {
+			subset = append(subset, repository)
+		}
+	}
+	return uniqueSorted(subset)
 }
 
 func uniqueSorted(values []string) []string {
@@ -2009,11 +2067,27 @@ func execute(arguments []string) error {
 			}
 		}
 		current.Selected = uniqueSorted(values)
+		current.Paused = selectedSubset(current.Paused, current.Selected)
 		if err := saveJSON(configPath(), current); err != nil {
 			return err
 		}
 		_, err := syncHooks(current)
 		return err
+	case "set-paused":
+		var values []string
+		if len(arguments) > 1 {
+			if err := json.Unmarshal([]byte(arguments[1]), &values); err != nil {
+				return err
+			}
+		}
+		current.Paused = selectedSubset(values, current.Selected)
+		if err := saveJSON(configPath(), current); err != nil {
+			return err
+		}
+		if _, err := syncHooks(current); err != nil {
+			return err
+		}
+		return printJSON(configOutput(current))
 	case "set-monitoring":
 		if len(arguments) > 1 {
 			current.MonitoringMode = arguments[1]
@@ -2051,6 +2125,9 @@ func execute(arguments []string) error {
 		repository := arguments[1]
 		if !strings.Contains(repository, ":") {
 			repository = repositoryID("github", repository)
+		}
+		if pausedRepositorySet(current)[repository] {
+			return errors.New("repository is paused")
 		}
 		return writePushTrigger(repository)
 	case "trigger-remote":

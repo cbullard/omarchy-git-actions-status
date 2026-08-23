@@ -54,11 +54,15 @@ func TestAggregateState(t *testing.T) {
 func TestNormalizeConfigMigratesGitHubRepositories(t *testing.T) {
 	value := Config{
 		Selected:   []string{"owner/project"},
+		Paused:     []string{"owner/project", "owner/not-selected"},
 		LocalRepos: map[string]string{"owner/project": "/tmp/project"},
 	}
 	normalizeConfig(&value)
 	if !reflect.DeepEqual(value.Selected, []string{"github:owner/project"}) {
 		t.Fatalf("Selected = %#v", value.Selected)
+	}
+	if !reflect.DeepEqual(value.Paused, []string{"github:owner/project"}) {
+		t.Fatalf("Paused = %#v", value.Paused)
 	}
 	if value.LocalRepos["github:owner/project"] != "/tmp/project" {
 		t.Fatalf("LocalRepos = %#v", value.LocalRepos)
@@ -68,6 +72,17 @@ func TestNormalizeConfigMigratesGitHubRepositories(t *testing.T) {
 	}
 	if value.Sources[0].AuthMode != "cli" {
 		t.Fatalf("GitHub auth mode = %q", value.Sources[0].AuthMode)
+	}
+}
+
+func TestActiveRepositoryIDsExcludesPausedSelections(t *testing.T) {
+	config := Config{
+		Selected: []string{"github:owner/one", "forgejo:owner/two", "github:owner/three"},
+		Paused:   []string{"forgejo:owner/two"},
+	}
+	want := []string{"github:owner/one", "github:owner/three"}
+	if actual := activeRepositoryIDs(config); !reflect.DeepEqual(actual, want) {
+		t.Fatalf("activeRepositoryIDs() = %#v, want %#v", actual, want)
 	}
 }
 
@@ -563,7 +578,7 @@ func TestUniqueSorted(t *testing.T) {
 
 func TestCompletionNotificationArgs(t *testing.T) {
 	item := WorkflowRun{
-		Repo: "owner/project", SourceName: "GitHub", Workflow: "Deploy", State: "success",
+		Repo: "owner/project", SourceName: "GitHub", Workflow: "Deploy", Branch: "main", State: "success",
 		URL: "https://github.com/owner/project/actions/runs/123",
 	}
 	want := []string{
@@ -572,7 +587,7 @@ func TestCompletionNotificationArgs(t *testing.T) {
 		"--glyph", "\uf841",
 		"--urgency", "normal",
 		"--exec", "xdg-open 'https://github.com/owner/project/actions/runs/123'",
-		"Git Actions Status: Passed", "GitHub · owner/project · Deploy",
+		"GAS: Passed", "GitHub · owner/project · main · Deploy",
 	}
 	if actual := completionNotificationArgs(item); !reflect.DeepEqual(actual, want) {
 		t.Fatalf("completionNotificationArgs() = %#v, want %#v", actual, want)
@@ -645,6 +660,21 @@ func TestSyncHooksPreservesExistingHooks(t *testing.T) {
 		t.Fatalf("existing hook changed: %v, %q", err, conflictData)
 	}
 
+	config.Paused = []string{"github:owner/managed"}
+	if _, err := syncHooks(config); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(managedRepo, ".git", "hooks", "pre-push")); !os.IsNotExist(err) {
+		t.Fatalf("managed hook remains for paused repository: %v", err)
+	}
+	if _, err := os.Stat(conflictHook); err != nil {
+		t.Fatalf("existing hook was removed while pausing another repository: %v", err)
+	}
+
+	config.Paused = nil
+	if _, err := syncHooks(config); err != nil {
+		t.Fatal(err)
+	}
 	config.MonitoringMode = "interval"
 	if _, err := syncHooks(config); err != nil {
 		t.Fatal(err)
@@ -654,6 +684,26 @@ func TestSyncHooksPreservesExistingHooks(t *testing.T) {
 	}
 	if _, err := os.Stat(conflictHook); err != nil {
 		t.Fatalf("existing hook was removed: %v", err)
+	}
+}
+
+func TestSetPausedCommandKeepsOnlySelectedRepositories(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	config := defaultConfig()
+	config.Selected = []string{"github:owner/one", "github:owner/two"}
+	config.MonitoringMode = "interval"
+	if err := saveJSON(configPath(), config); err != nil {
+		t.Fatal(err)
+	}
+	values := `["github:owner/two","github:owner/not-selected"]`
+	if err := execute([]string{"set-paused", values}); err != nil {
+		t.Fatal(err)
+	}
+	current := loadConfig()
+	want := []string{"github:owner/two"}
+	if !reflect.DeepEqual(current.Paused, want) {
+		t.Fatalf("Paused = %#v, want %#v", current.Paused, want)
 	}
 }
 

@@ -22,6 +22,8 @@ Panel {
   property bool statusSeen: false
   property var runs: []
   property var selectedRepos: []
+  property var pausedRepos: []
+  property var acknowledgedFailures: ({})
   property var sources: []
   property var sourceStatuses: []
   property string projectRoot: ""
@@ -151,6 +153,7 @@ Panel {
 
   function applyConfig(value) {
     selectedRepos = value.selected || []
+    pausedRepos = value.paused || []
     sources = value.sources || []
     projectRoot = value.roots && value.roots.length ? value.roots[0] : ""
     monitoringMode = value.monitoringMode || "hybrid"
@@ -244,6 +247,7 @@ Panel {
     var count = 0
     for (var i = 0; i < selectedRepos.length; i++) {
       var value = String(selectedRepos[i] || "")
+      if (isRepositoryPaused(value)) continue
       var separator = value.indexOf(":")
       var sourceId = separator >= 0 ? value.slice(0, separator) : "github"
       if (!seen[sourceId]) {
@@ -251,6 +255,17 @@ Panel {
         count++
       }
     }
+    return count
+  }
+
+  function isRepositoryPaused(repositoryId) {
+    return pausedRepos.indexOf(String(repositoryId || "")) >= 0
+  }
+
+  function activeRepositoryCount() {
+    var count = 0
+    for (var i = 0; i < selectedRepos.length; i++)
+      if (!isRepositoryPaused(selectedRepos[i])) count++
     return count
   }
 
@@ -280,7 +295,13 @@ Panel {
       for (i = 0; i < runRepeater.count; i++) appendKeyboardTarget(targets, runRepeater.itemAt(i))
     } else if (currentTab === "repos") {
       appendKeyboardTarget(targets, repoPicker)
-      for (i = 0; i < selectedRepoRepeater.count; i++) appendKeyboardTarget(targets, selectedRepoRepeater.itemAt(i))
+      for (i = 0; i < selectedRepoRepeater.count; i++) {
+        var repositoryRow = selectedRepoRepeater.itemAt(i)
+        if (!repositoryRow || typeof repositoryRow.keyboardTargets !== "function") continue
+        var repositoryTargets = repositoryRow.keyboardTargets()
+        for (var repositoryIndex = 0; repositoryIndex < repositoryTargets.length; repositoryIndex++)
+          appendKeyboardTarget(targets, repositoryTargets[repositoryIndex])
+      }
     } else if (currentTab === "setup") {
       if (sourceEditorOpen) {
         appendKeyboardTarget(targets, connectionTypeDropdown)
@@ -674,6 +695,37 @@ Panel {
     return parts.join("|")
   }
 
+  function isFailureState(state) {
+    return state === "failure" || state === "cancelled" || state === "timed_out"
+      || state === "action_required" || state === "startup_failure" || state === "error"
+  }
+
+  function failureKey(run) {
+    return String(run.repoId || run.repo || "") + ":" + String(run.id || "")
+      + ":" + String(run.state || "")
+  }
+
+  function acknowledgeFailures(items) {
+    var acknowledged = Object.assign({}, acknowledgedFailures)
+    for (var i = 0; i < items.length; i++)
+      if (isFailureState(items[i].state)) acknowledged[failureKey(items[i])] = true
+    acknowledgedFailures = acknowledged
+  }
+
+  function hasUnacknowledgedFailure(items) {
+    for (var i = 0; i < items.length; i++)
+      if (isFailureState(items[i].state) && !acknowledgedFailures[failureKey(items[i])]) return true
+    return false
+  }
+
+  function acknowledgeStatus() {
+    if (overallState === "failure") acknowledgeFailures(runs)
+    if (presentationState === "success" || presentationState === "failure") {
+      presentationState = "idle"
+      successDisplayTimer.stop()
+    }
+  }
+
   function applyStatus(value) {
     var nextState = value.state || "idle"
     var nextRuns = value.runs || []
@@ -688,7 +740,8 @@ Panel {
       presentationState = "running"
       successDisplayTimer.stop()
     } else if (nextState === "failure") {
-      presentationState = "failure"
+      if (root.opened) acknowledgeFailures(nextRuns)
+      presentationState = hasUnacknowledgedFailure(nextRuns) ? "failure" : "idle"
       successDisplayTimer.stop()
     } else if (nextState === "success" && (presentationState === "running" || changed)) {
       presentationState = "success"
@@ -745,7 +798,8 @@ Panel {
     if (monitoringMode === "interval") return
 
     var repository = String(payload.repo || "")
-    if (repository === "" || selectedRepos.indexOf(repository) < 0) return
+    if (repository === "" || selectedRepos.indexOf(repository) < 0
+        || isRepositoryPaused(repository)) return
     var current = runForRepository(runs, repository)
     pushRepository = repository
     pushBaselineId = current ? String(current.id || "") : ""
@@ -756,17 +810,11 @@ Panel {
   }
 
   function normalPollingInterval() {
+    if (activeRepositoryCount() === 0) return 0
     if (overallState === "running") return activePollingInterval * 1000
     if (monitoringMode === "interval" || monitoringMode === "hybrid")
       return pollingInterval * 1000
     return 0
-  }
-
-  function acknowledgeSuccess() {
-    if (presentationState === "success") {
-      presentationState = "idle"
-      successDisplayTimer.stop()
-    }
   }
 
   function saveRoot(path) {
@@ -784,6 +832,23 @@ Panel {
     selectedRepos = values
     selectionProcess.command = [backend, "set-selections", JSON.stringify(values)]
     selectionProcess.running = true
+  }
+
+  function toggleRepositoryPause(repositoryId) {
+    if (pauseProcess.running) return
+    var repository = String(repositoryId || "")
+    if (repository === "") return
+    var updated = []
+    var paused = isRepositoryPaused(repository)
+    for (var i = 0; i < pausedRepos.length; i++) {
+      var existing = String(pausedRepos[i] || "")
+      if (existing !== repository) updated.push(existing)
+    }
+    if (!paused) updated.push(repository)
+    pausedRepos = updated
+    if (!paused && pushRepository === repository) stopPushDetection()
+    pauseProcess.command = [backend, "set-paused", JSON.stringify(updated)]
+    pauseProcess.running = true
   }
 
   function addRepositorySelection(values) {
@@ -834,11 +899,18 @@ Panel {
     return "✕"
   }
 
+  function providerIcon(run) {
+    var source = sourceForId(String(run.sourceId || ""))
+    var provider = source ? String(source.type || "") : "github"
+    if (provider === "github") return "\uf09b"
+    if (provider === "gitlab") return "\uf296"
+    if (provider === "forgejo") return "\uf335"
+    if (provider === "gitea") return "\uf339"
+    return "\uf1d3"
+  }
+
   function recentActionStatusLabel(run) {
-    var statusLine = statusIcon(run.state) + "  " + statusLabel(run)
-    if (selectedSourceCount() > 1)
-      statusLine += "  ·  " + (run.sourceName || "GitHub")
-    return statusLine
+    return statusIcon(run.state) + "  " + statusLabel(run)
   }
 
   function recentActionTooltip(run) {
@@ -846,6 +918,8 @@ Panel {
     if (run.branch) details.push("Branch: " + run.branch)
     if (run.workflow) details.push("Workflow: " + run.workflow)
     details.push("Source: " + (run.sourceName || "GitHub"))
+    var source = sourceForId(String(run.sourceId || ""))
+    if (source && source.baseUrl) details.push("Instance: " + source.baseUrl)
     return details.join("\n")
   }
 
@@ -861,6 +935,7 @@ Panel {
     checkLauncher()
   }
   onOpenedChanged: if (opened) {
+    acknowledgeStatus()
     externalFocusTrackingReady = false
     externalFocusArmTimer.restart()
     keyboardCursorActive = true
@@ -1101,6 +1176,20 @@ Panel {
         root.refresh()
       }
       else root.errorText = "Could not save repository selections"
+    }
+  }
+
+  Process {
+    id: pauseProcess
+    command: []
+    onExited: function(code) {
+      if (code === 0) {
+        root.loadConfig()
+        root.refresh()
+      } else {
+        root.errorText = "Could not update repository pause state"
+        root.loadConfig()
+      }
     }
   }
 
@@ -1396,7 +1485,9 @@ Panel {
               ? "Checking after push · " + root.pushRepository
               : root.selectedRepos.length === 0
               ? "No repositories are being watched. Open Repos to choose some."
-              : root.stateLabel(root.overallState) + " · watching " + root.selectedRepos.length
+              : root.activeRepositoryCount() === 0
+              ? "All selected repositories are paused. Open Repos to resume one."
+              : root.stateLabel(root.overallState) + " · watching " + root.activeRepositoryCount()
                 + " across " + root.selectedSourceCount() + (root.selectedSourceCount() === 1 ? " source" : " sources")
             color: root.stateColor
             font.family: Style.font.family
@@ -1405,7 +1496,7 @@ Panel {
           }
 
           Text {
-            visible: root.runs.length === 0 && root.selectedRepos.length > 0
+            visible: root.runs.length === 0 && root.activeRepositoryCount() > 0
             width: parent.width
             text: "No workflow runs found yet."
             color: Qt.darker(root.foreground, 1.5)
@@ -1429,6 +1520,7 @@ Panel {
               hasCursor: root.targetHasCursor(this)
               foreground: root.foreground
               repository: modelData.repo || ""
+              providerIcon: root.providerIcon(modelData)
               branch: modelData.branch || ""
               statusText: root.recentActionStatusLabel(modelData)
               statusColor: root.runColor(modelData.state)
@@ -1481,7 +1573,7 @@ Panel {
           Text {
             visible: root.selectedRepos.length > 0
             width: parent.width
-            text: "Click a repository below to stop watching it."
+            text: "Pause temporarily stops polling and push checks. Remove stops watching entirely."
             color: Qt.darker(root.foreground, 1.3)
             font.family: Style.font.family
             font.pixelSize: Style.font.caption
@@ -1492,17 +1584,62 @@ Panel {
             id: selectedRepoRepeater
             model: root.selectedRepos
 
-            Button {
+            Column {
               required property var modelData
               width: reposPage.width
-              text: "󰅖  " + root.selectedRepositoryLabel(modelData)
-              tooltipText: "Stop watching " + root.selectedRepositoryLabel(modelData)
-              leftAlign: true
-              bordered: true
-              hasCursor: root.targetHasCursor(this)
-              foreground: root.foreground
-              enabled: !selectionProcess.running
-              onClicked: root.requestDeselectRepository(modelData)
+              spacing: Style.spacing.sm
+
+              function keyboardTargets() {
+                return [pauseRepositoryButton, removeRepositoryButton]
+              }
+
+              Text {
+                width: parent.width
+                text: root.selectedRepositoryLabel(modelData)
+                color: root.isRepositoryPaused(modelData)
+                  ? Qt.darker(root.foreground, 1.5) : root.foreground
+                font.family: Style.font.family
+                font.pixelSize: Style.font.body
+                font.bold: true
+                elide: Text.ElideRight
+              }
+
+              Text {
+                visible: root.isRepositoryPaused(modelData)
+                width: parent.width
+                text: "Paused · no polling or push checks"
+                color: Qt.darker(root.foreground, 1.5)
+                font.family: Style.font.family
+                font.pixelSize: Style.font.caption
+              }
+
+              Row {
+                width: parent.width
+                spacing: Style.spacing.md
+
+                Button {
+                  id: pauseRepositoryButton
+                  text: root.isRepositoryPaused(modelData) ? "󰐊  Resume" : "󰏤  Pause"
+                  tooltipText: (root.isRepositoryPaused(modelData) ? "Resume " : "Pause ")
+                    + root.selectedRepositoryLabel(modelData)
+                  bordered: true
+                  hasCursor: root.targetHasCursor(this)
+                  foreground: root.foreground
+                  enabled: !selectionProcess.running && !pauseProcess.running
+                  onClicked: root.toggleRepositoryPause(modelData)
+                }
+
+                Button {
+                  id: removeRepositoryButton
+                  text: "󰅖  Remove"
+                  tooltipText: "Stop watching " + root.selectedRepositoryLabel(modelData)
+                  bordered: true
+                  hasCursor: root.targetHasCursor(this)
+                  foreground: root.urgent
+                  enabled: !selectionProcess.running && !pauseProcess.running
+                  onClicked: root.requestDeselectRepository(modelData)
+                }
+              }
             }
           }
         }

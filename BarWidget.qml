@@ -88,7 +88,7 @@ BarWidget {
       if (buttonCode === Qt.RightButton) {
         panelLoader.item.refresh()
       } else {
-        panelLoader.item.acknowledgeSuccess()
+        panelLoader.item.acknowledgeStatus()
         root.toggle()
       }
     }

@@ -11,7 +11,7 @@ connected and monitored at the same time.
 
 ## Screenshot
 
-![GAS status panel monitoring successful workflow runs](gas-app.png)
+![GAS status panel showing successful runs from Forgejo, GitLab, and Gitea](gas-app.png)
 
 ## Features
 
@@ -21,6 +21,7 @@ connected and monitored at the same time.
 - Local Git repository discovery, multi-remote matching, and current-branch
   awareness
 - Searchable repository selection across all connected sources
+- Per-repository pause and resume without losing the selection
 - Desktop notification when an observed running workflow completes
 - Optional `Super+Space` launcher entry searchable by **GAS** or
   **Git Actions Status**
@@ -35,7 +36,7 @@ The fuel-can icon in the Omarchy bar changes color to show what GAS is doing:
 | <img src="assets/status-indicators/checking.png" alt="Cyan fuel-can icon" width="24" height="24"> | **Checking** | GAS is refreshing or waiting for a pushed workflow to appear. |
 | <img src="assets/status-indicators/running.png" alt="Amber fuel-can icon" width="24" height="24"> | **Running** | A monitored workflow is in progress. |
 | <img src="assets/status-indicators/passed.png" alt="Green fuel-can icon" width="24" height="24"> | **Passed** | A workflow succeeded. The green indicator remains for five minutes or until the bar icon is clicked. |
-| <img src="assets/status-indicators/failed.png" alt="Theme-urgent fuel-can icon" width="24" height="24"> | **Failed** | The most recent monitored workflow failed. |
+| <img src="assets/status-indicators/failed.png" alt="Theme-urgent fuel-can icon" width="24" height="24"> | **Failed** | A monitored workflow failed. Opening GAS acknowledges the red bar indicator while the failed run remains visible in Status. |
 
 Idle uses the theme's foreground color and Failed uses its urgent color. Passed
 uses a brighter green on dark themes and a darker green on light themes so it
@@ -117,7 +118,9 @@ installed launcher files have changed.
    choose a local project folder, select a monitoring option, and add any
    GitHub token, Forgejo, Gitea, or GitLab sources. An authenticated GitHub CLI
    account is available automatically.
-2. Open **Repos** and select the repositories to monitor.
+2. Open **Repos** and select the repositories to monitor. Pause a selected
+   repository to stop its polling and push checks temporarily; resume it to
+   continue without selecting it again.
 3. Open **Status** to view workflow runs. Select a run to open it on GitHub or
    Forgejo, Gitea, or GitLab.
 
