@@ -24,7 +24,7 @@ infrastructure secrets to this file.
   success, failure, and idle states.
 - [ ] Test push discovery, scheduled polling, manual refresh, notifications, run
   links, reinstall, and safe removal against the self-hosted provider.
-- [ ] Validate the finished provider against a VPS-hosted instance before release.
+- [x] Validate the finished provider against a VPS-hosted instance before release.
 
 ## Gitea
 
