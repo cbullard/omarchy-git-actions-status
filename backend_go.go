@@ -1682,6 +1682,18 @@ func managedHookContent(backendPath, repositoryPath string) string {
 		shellQuote(backendPath) + " trigger-remote " + shellQuote(repositoryPath) + " \"$1\" \"$2\"\n"
 }
 
+func backendLauncherPath() (string, error) {
+	backendPath := strings.TrimSpace(os.Getenv("GAS_BACKEND_LAUNCHER"))
+	if backendPath == "" {
+		var err error
+		backendPath, err = os.Executable()
+		if err != nil {
+			return "", err
+		}
+	}
+	return filepath.Abs(backendPath)
+}
+
 func inspectHooks(current Config) HookStatus {
 	result := HookStatus{Installed: []string{}, Conflicts: []string{}}
 	selected := map[string]bool{}
@@ -1712,11 +1724,10 @@ func inspectHooks(current Config) HookStatus {
 }
 
 func syncHooks(current Config) (HookStatus, error) {
-	backendPath, err := os.Executable()
+	backendPath, err := backendLauncherPath()
 	if err != nil {
 		return HookStatus{}, err
 	}
-	backendPath, _ = filepath.Abs(backendPath)
 	selected := map[string]bool{}
 	for _, repository := range activeRepositoryIDs(current) {
 		selected[repository] = true

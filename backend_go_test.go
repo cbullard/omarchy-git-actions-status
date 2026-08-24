@@ -617,6 +617,17 @@ func TestManagedHookContent(t *testing.T) {
 	}
 }
 
+func TestBackendLauncherPathUsesWrapper(t *testing.T) {
+	t.Setenv("GAS_BACKEND_LAUNCHER", "/tmp/GAS backend")
+	actual, err := backendLauncherPath()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := "/tmp/GAS backend"; actual != want {
+		t.Fatalf("backendLauncherPath() = %q, want %q", actual, want)
+	}
+}
+
 func TestSyncHooksPreservesExistingHooks(t *testing.T) {
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("git is not installed")

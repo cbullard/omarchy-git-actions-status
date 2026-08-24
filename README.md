@@ -45,6 +45,7 @@ remains readable. Theme-dependent colors may differ from the examples above.
 ## Requirements
 
 - Omarchy Quattro
+- Go 1.23 or newer
 - `gh`, when using the built-in GitHub CLI source
 - `git`
 - `secret-tool` when adding token, Forgejo, Gitea, or GitLab sources (provided by
@@ -81,7 +82,8 @@ uses it only to read projects and pipelines.
 omarchy plugin add https://github.com/cbullard/omarchy-git-actions-status.git --enable
 ```
 
-GAS includes its Linux x86-64 backend, so users do not need to install Go.
+GAS builds its backend locally from the checked-in Go source the first time it
+runs. Later launches reuse the cached build after verifying its SHA-256 digest.
 
 If needed, place it on the right side of the bar:
 
@@ -157,10 +159,10 @@ GAS runs with the same permissions as your signed-in Linux user. It does not
 run as root, but Omarchy plugins are not isolated in a sandbox. Only install
 plugins from sources you trust.
 
-GAS uses its bundled backend together with `gh`, `git`, `secret-tool`, and
-Omarchy's notification command. It reads repository paths, remotes, branches,
-and workflow status. GAS does not upload your source code. A normal Git push
-still sends code only to the remote configured in that repository.
+GAS uses its locally built backend together with `gh`, `git`, `secret-tool`,
+and Omarchy's notification command. It reads repository paths, remotes,
+branches, and workflow status. GAS does not upload your source code. A normal
+Git push still sends code only to the remote configured in that repository.
 
 ### How credentials are protected
 
@@ -204,19 +206,22 @@ machine; remote servers should use HTTPS.
 
 ## Development
 
-### Rebuilding the backend
+### Backend build
 
-The backend source is included in `backend_go.go` and uses only the Go standard
-library. To reproduce the bundled executable:
+The readable `backend` launcher builds `backend_go.go`, which uses only the Go
+standard library. It uses this reproducible command:
 
 ```sh
 go test ./...
-CGO_ENABLED=0 GOOS=linux GOARCH=amd64 \
-  go build -buildvcs=false -trimpath -ldflags="-s -w -buildid=" -o backend-go .
+CGO_ENABLED=0 go build -buildvcs=false -trimpath \
+  -ldflags="-s -w -buildid=" -o backend-go backend_go.go
 ```
 
-The bundled executable supports Linux x86-64, the architecture supported by
-Omarchy.
+The result is stored under `$XDG_CACHE_HOME/omarchy/gas/` when that variable is
+set, or under `$HOME/.cache/omarchy/gas/` otherwise. It is not stored in the
+plugin repository. The launcher hashes the exact source and build recipe to
+decide when to rebuild, stores the built executable's SHA-256 digest, and
+verifies that digest before every execution.
 
 ### Local integration environments
 
@@ -242,7 +247,7 @@ outside Git.
 
 ```sh
 plugin_dir="$HOME/.config/omarchy/plugins/io.github.cbullard.github-actions"
-"$plugin_dir/backend-go" uninstall &&
+"$plugin_dir/backend" uninstall &&
   "$plugin_dir/gas" uninstall-launcher &&
   omarchy plugin remove io.github.cbullard.github-actions
 ```

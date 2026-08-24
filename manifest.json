@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "io.github.cbullard.github-actions",
   "name": "GAS (Git Actions Status)",
-  "version": "1.6.0",
+  "version": "1.6.1",
   "author": "Craig Bullard",
   "license": "MIT",
   "description": "Monitor GitHub, Forgejo, Gitea, and GitLab CI status from the Omarchy bar.",

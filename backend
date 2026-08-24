@@ -1,0 +1,82 @@
+#!/bin/sh
+
+set -eu
+
+umask 077
+
+plugin_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+source_file="$plugin_dir/backend_go.go"
+module_file="$plugin_dir/go.mod"
+cache_dir="${XDG_CACHE_HOME:-$HOME/.cache}/omarchy/gas"
+binary="$cache_dir/backend-go"
+metadata="$cache_dir/backend-go.sha256"
+lock_file="$cache_dir/build.lock"
+build_recipe="gas-go-backend-v2:backend_go.go:CGO_ENABLED=0:-buildvcs=false:-trimpath:-ldflags=-s -w -buildid="
+
+if [ ! -r "$source_file" ] || [ ! -r "$module_file" ]; then
+  printf 'GAS backend source files are missing from %s\n' "$plugin_dir" >&2
+  exit 1
+fi
+
+mkdir -p -- "$cache_dir"
+chmod 700 -- "$cache_dir"
+
+source_hash=$(
+  {
+    printf '%s\n' "$build_recipe"
+    sha256sum -- "$source_file" "$module_file"
+  } | sha256sum
+)
+source_hash=${source_hash%% *}
+
+exec 9>"$lock_file"
+flock 9
+
+needs_build=1
+recorded_source=""
+recorded_binary=""
+if [ -x "$binary" ] && [ -r "$metadata" ]; then
+  IFS=' ' read -r recorded_source recorded_binary < "$metadata" || true
+  if [ "$recorded_source" = "$source_hash" ] && [ -n "$recorded_binary" ]; then
+    binary_hash=$(sha256sum -- "$binary")
+    binary_hash=${binary_hash%% *}
+    if [ "$binary_hash" = "$recorded_binary" ]; then
+      needs_build=0
+    fi
+  fi
+fi
+
+if [ "$needs_build" -eq 1 ]; then
+  if ! command -v go >/dev/null 2>&1; then
+    printf '%s\n' \
+      'GAS needs Go 1.23 or newer to build its inspectable backend source.' \
+      'Install Go, then open GAS again.' >&2
+    exit 127
+  fi
+
+  temporary_binary=$(mktemp "$cache_dir/backend-go.XXXXXX")
+  temporary_metadata=$(mktemp "$cache_dir/backend-go.sha256.XXXXXX")
+  cleanup() {
+    rm -f -- "$temporary_binary" "$temporary_metadata"
+  }
+  trap cleanup EXIT HUP INT TERM
+
+  (
+    cd -- "$plugin_dir"
+    CGO_ENABLED=0 go build -buildvcs=false -trimpath \
+      -ldflags='-s -w -buildid=' -o "$temporary_binary" backend_go.go
+  )
+  chmod 700 -- "$temporary_binary"
+  binary_hash=$(sha256sum -- "$temporary_binary")
+  binary_hash=${binary_hash%% *}
+  printf '%s %s\n' "$source_hash" "$binary_hash" > "$temporary_metadata"
+  mv -f -- "$temporary_binary" "$binary"
+  mv -f -- "$temporary_metadata" "$metadata"
+  trap - EXIT HUP INT TERM
+fi
+
+flock -u 9
+
+GAS_BACKEND_LAUNCHER="$plugin_dir/backend"
+export GAS_BACKEND_LAUNCHER
+exec "$binary" "$@"

@@ -14,7 +14,7 @@ Panel {
   property var anchorItem: null
   property var hostWidget: null
 
-  readonly property string backend: localPath(Qt.resolvedUrl("backend-go"))
+  readonly property string backend: localPath(Qt.resolvedUrl("backend"))
   readonly property string launcherScript: localPath(Qt.resolvedUrl("gas"))
   property string overallState: "idle"
   property string presentationState: "idle"
