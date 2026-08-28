@@ -1,4 +1,0 @@
-interface:
-  display_name: "GAS Release"
-  short_description: "Prepare and publish a safe GAS update"
-  default_prompt: "Prepare the next GAS release, validate it, and stop before publication unless I explicitly authorize publishing."

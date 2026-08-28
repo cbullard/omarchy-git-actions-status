@@ -23,25 +23,33 @@ esac
 script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 repo_root="$(cd "$script_dir/.." && pwd)"
 output_dir="$repo_root/backends"
+source_dir="$repo_root/src/backend"
 temporary_dir="$(mktemp -d)"
 trap 'rm -rf "$temporary_dir"' EXIT
 
-build_recipe="gas-go-backend-v4:backend_go.go:CGO_ENABLED=0:-buildvcs=false:-trimpath:-ldflags=-s -w -buildid="
+build_recipe="gas-go-backend-v5:src/backend:CGO_ENABLED=0:-buildvcs=false:-trimpath:-ldflags=-s -w -buildid="
 source_hash=$(
   {
     printf '%s\n' "$build_recipe"
-    sha256sum "$repo_root/backend_go.go" | cut -d' ' -f1
-    sha256sum "$repo_root/go.mod" | cut -d' ' -f1
+    find "$source_dir" -type f \( -name '*.go' -o -name 'go.mod' -o -name 'go.sum' \) -print \
+      | LC_ALL=C sort \
+      | while IFS= read -r source_file; do
+          file_hash="$(sha256sum "$source_file" | cut -d' ' -f1)"
+          printf '%s  %s\n' "$file_hash" "${source_file#"$source_dir/"}"
+        done
   } | sha256sum | cut -d' ' -f1
 )
 
 : > "$temporary_dir/checksums.sha256"
 for architecture in amd64 arm64; do
   binary="backend-linux-$architecture"
-  GOCACHE="${GOCACHE:-$temporary_dir/go-build-cache}" \
-    CGO_ENABLED=0 GOOS=linux GOARCH="$architecture" \
-    go build -buildvcs=false -trimpath -ldflags='-s -w -buildid=' \
-      -o "$temporary_dir/$binary" "$repo_root"
+  (
+    cd "$source_dir"
+    GOCACHE="${GOCACHE:-$temporary_dir/go-build-cache}" \
+      CGO_ENABLED=0 GOOS=linux GOARCH="$architecture" \
+      go build -buildvcs=false -trimpath -ldflags='-s -w -buildid=' \
+        -o "$temporary_dir/$binary" .
+  )
   gzip -n -9 -f "$temporary_dir/$binary"
   archive="$binary.gz"
   archive_hash="$(sha256sum "$temporary_dir/$archive" | cut -d' ' -f1)"

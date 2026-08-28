@@ -82,10 +82,8 @@ uses it only to read projects and pipelines.
 omarchy plugin add https://github.com/cbullard/omarchy-git-actions-status.git --enable
 ```
 
-GAS includes verified Linux backend builds for x86-64 and ARM64, unpacks the
-matching build into its private cache, and verifies its SHA-256 digest before
-launching it. Go is not required to install or run GAS. The complete Go source
-remains checked in for review and for developer builds on other architectures.
+GAS includes verified Linux backends for x86-64 and ARM64 and manages them
+automatically. No separate compiler or build step is required.
 
 If needed, place it on the right side of the bar:
 
@@ -222,90 +220,6 @@ credentials, downloads no executable code, and never installs an update.
 Network failures are ignored until the next scheduled check. The Help dialog's
 **Check for updates** button performs the same read-only check immediately and
 explicitly bypasses the 24-hour cache.
-
-## Development
-
-Development and release validation require Go 1.23 or newer. End users do not
-need Go because supported Linux backend artifacts are bundled with the plugin.
-
-### Publishing a release
-
-Published GitHub Releases are the update boundary for GAS. An ordinary push to
-`main` does not notify users. Keep `main` release-ready and use the same version
-in all three places:
-
-- `manifest.json`: `1.6.4`
-- Git tag: `v1.6.4`
-- GitHub Release: `GAS v1.6.4`
-
-Write short, user-facing Markdown bullets in a versioned file under
-`release-notes/`. The update dialog displays the first four bullets, while its
-full-release-notes button opens the published GitHub Release.
-
-Whenever `backend_go.go`, `go.mod`, or the backend build recipe changes,
-regenerate the checked-in Linux artifacts and their checksums:
-
-```sh
-scripts/build-backends
-```
-
-The release preflight rebuilds them reproducibly and rejects stale artifacts.
-
-After the release commit has been pushed and local `main` exactly matches
-`origin/main`, validate without publishing:
-
-```sh
-scripts/release --check 1.6.2 release-notes/v1.6.2.md
-```
-
-Then publish intentionally:
-
-```sh
-scripts/release 1.6.2 release-notes/v1.6.2.md
-```
-
-The script requires a clean `main`, verifies the manifest version and release
-notes, runs the Go and QML checks plus Omarchy plugin validation, creates and
-pushes the annotated tag, and publishes the GitHub Release. It asks for final
-confirmation unless `--yes` is supplied. See the repository-local
-`gas-release` skill for the complete preparation checklist.
-
-### Backend build
-
-The readable `backend` launcher builds `backend_go.go`, which uses only the Go
-standard library. It uses this reproducible command:
-
-```sh
-go test ./...
-CGO_ENABLED=0 go build -buildvcs=false -trimpath \
-  -ldflags="-s -w -buildid=" -o backend-go backend_go.go
-```
-
-The result is stored under `$XDG_CACHE_HOME/omarchy/gas/` when that variable is
-set, or under `$HOME/.cache/omarchy/gas/` otherwise. It is not stored in the
-plugin repository. The launcher hashes the exact source and build recipe to
-decide when to rebuild, stores the built executable's SHA-256 digest, and
-verifies that digest before every execution.
-
-### Local integration environments
-
-Loopback-only Forgejo, Gitea, and GitLab servers with CI runners are available
-for developing and testing self-hosted provider support without a VPS:
-
-```sh
-./test/forgejo/manage.sh up
-./test/forgejo/manage.sh smoke
-./test/gitea/manage.sh up
-./test/gitea/manage.sh smoke
-./test/gitlab/manage.sh up
-./test/gitlab/manage.sh smoke
-```
-
-See [`test/forgejo/README.md`](test/forgejo/README.md) and
-[`test/gitea/README.md`](test/gitea/README.md), and
-[`test/gitlab/README.md`](test/gitlab/README.md) for credentials, service
-management, and reset commands. Generated credentials and instance data stay
-outside Git.
 
 ## Remove
 

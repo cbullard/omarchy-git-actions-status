@@ -12,10 +12,10 @@ command_dir="$temporary_dir/bin"
 cache_dir="$temporary_dir/cache"
 config_dir="$temporary_dir/config"
 mkdir -p "$plugin_dir" "$command_dir" "$cache_dir" "$config_dir"
-cp -a "$repo_root/backend" "$repo_root/backend_go.go" "$repo_root/go.mod" \
+cp -a "$repo_root/backend" "$repo_root/src" \
   "$repo_root/backends" "$plugin_dir/"
 
-for command in awk chmod cut dirname flock gzip mkdir mktemp mv sha256sum tr uname; do
+for command in awk chmod cut dirname find flock gzip mkdir mktemp mv sha256sum sort tr uname; do
   command_path="$(command -v "$command")"
   [[ -n "$command_path" ]] || { printf 'Missing test command: %s\n' "$command" >&2; exit 1; }
   ln -s "$command_path" "$command_dir/$command"
@@ -42,7 +42,7 @@ printf 'Bundled backend launches successfully without Go.\n'
 source_plugin_dir="$temporary_dir/source-plugin"
 source_cache_dir="$temporary_dir/source-cache"
 mkdir -p "$source_plugin_dir" "$source_cache_dir"
-cp -a "$repo_root/backend" "$repo_root/backend_go.go" "$repo_root/go.mod" \
+cp -a "$repo_root/backend" "$repo_root/src" \
   "$source_plugin_dir/"
 GOCACHE="$temporary_dir/go-build-cache" \
 XDG_CACHE_HOME="$source_cache_dir" \

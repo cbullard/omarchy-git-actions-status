@@ -5,8 +5,8 @@ set -eu
 umask 077
 
 plugin_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
-source_file="$plugin_dir/backend_go.go"
-module_file="$plugin_dir/go.mod"
+source_dir="$plugin_dir/src/backend"
+module_file="$source_dir/go.mod"
 cache_dir="${XDG_CACHE_HOME:-$HOME/.cache}/omarchy/gas"
 binary="$cache_dir/backend-go"
 metadata="$cache_dir/backend-go.sha256"
@@ -14,9 +14,9 @@ lock_file="$cache_dir/build.lock"
 bundle_dir="$plugin_dir/backends"
 bundle_checksums="$bundle_dir/checksums.sha256"
 bundle_source_hash_file="$bundle_dir/source.sha256"
-build_recipe="gas-go-backend-v4:backend_go.go:CGO_ENABLED=0:-buildvcs=false:-trimpath:-ldflags=-s -w -buildid="
+build_recipe="gas-go-backend-v5:src/backend:CGO_ENABLED=0:-buildvcs=false:-trimpath:-ldflags=-s -w -buildid="
 
-if [ ! -r "$source_file" ] || [ ! -r "$module_file" ]; then
+if [ ! -d "$source_dir" ] || [ ! -r "$module_file" ]; then
   printf 'GAS backend source files are missing from %s\n' "$plugin_dir" >&2
   exit 1
 fi
@@ -27,8 +27,14 @@ chmod 700 -- "$cache_dir"
 source_hash=$(
   {
     printf '%s\n' "$build_recipe"
-    sha256sum -- "$source_file" | cut -d' ' -f1
-    sha256sum -- "$module_file" | cut -d' ' -f1
+    find "$source_dir" -type f \( -name '*.go' -o -name 'go.mod' -o -name 'go.sum' \) -print \
+      | LC_ALL=C sort \
+      | while IFS= read -r source_file; do
+          file_hash=$(sha256sum -- "$source_file")
+          file_hash=${file_hash%% *}
+          relative_file=${source_file#"$source_dir/"}
+          printf '%s  %s\n' "$file_hash" "$relative_file"
+        done
   } | sha256sum
 )
 source_hash=${source_hash%% *}
@@ -106,9 +112,9 @@ if [ "$needs_build" -eq 1 ]; then
       exit 127
     fi
     (
-      cd -- "$plugin_dir"
+      cd -- "$source_dir"
       CGO_ENABLED=0 go build -buildvcs=false -trimpath \
-        -ldflags='-s -w -buildid=' -o "$temporary_binary" backend_go.go
+        -ldflags='-s -w -buildid=' -o "$temporary_binary" .
     )
   fi
   chmod 700 -- "$temporary_binary"
