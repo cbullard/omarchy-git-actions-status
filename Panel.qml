@@ -1,5 +1,4 @@
 import QtQuick
-import QtQuick.Dialogs
 import Quickshell
 import Quickshell.Hyprland
 import Quickshell.Io
@@ -15,6 +14,7 @@ Panel {
   property var hostWidget: null
 
   readonly property string backend: localPath(Qt.resolvedUrl("backend"))
+  readonly property string folderPickerHelper: localPath(Qt.resolvedUrl("FolderPicker.qml"))
   readonly property string launcherScript: localPath(Qt.resolvedUrl("gas"))
   property string overallState: "idle"
   property string presentationState: "idle"
@@ -824,6 +824,14 @@ Panel {
     rootProcess.running = true
   }
 
+  function openFolderPicker() {
+    if (folderPickerProcess.running) return
+    errorText = ""
+    folderPickerProcess.selectedFolder = ""
+    folderPickerProcess.command = ["qml6", folderPickerHelper]
+    folderPickerProcess.running = true
+  }
+
   function localPath(url) {
     return decodeURIComponent(String(url || "").replace(/^file:\/\//, ""))
   }
@@ -1203,6 +1211,38 @@ Panel {
   }
 
   Process {
+    id: folderPickerProcess
+
+    property string selectedFolder: ""
+    command: []
+
+    function readSelection(output) {
+      var marker = "GAS_FOLDER_SELECTED="
+      var value = String(output || "")
+      var start = value.lastIndexOf(marker)
+      if (start < 0) return
+      start += marker.length
+      var end = value.indexOf("\n", start)
+      selectedFolder = value.slice(start, end < 0 ? value.length : end).trim()
+    }
+
+    stdout: StdioCollector {
+      waitForEnd: true
+      onStreamFinished: folderPickerProcess.readSelection(text)
+    }
+    stderr: StdioCollector {
+      waitForEnd: true
+      onStreamFinished: folderPickerProcess.readSelection(text)
+    }
+    onExited: function(code) {
+      if (selectedFolder !== "")
+        root.saveRoot(root.localPath(selectedFolder))
+      else if (code !== 0)
+        root.errorText = "Could not open the project folder picker"
+    }
+  }
+
+  Process {
     id: launcherProcess
     property string actionKind: ""
     command: []
@@ -1232,12 +1272,6 @@ Panel {
         actionKind = ""
       }
     }
-  }
-
-  FolderDialog {
-    id: folderPicker
-    title: "Choose project folder"
-    onAccepted: root.saveRoot(root.localPath(selectedFolder))
   }
 
   KeyboardPanel {
@@ -1741,7 +1775,7 @@ Panel {
               bordered: true
               hasCursor: root.targetHasCursor(this)
               foreground: root.foreground
-              onClicked: folderPicker.open()
+              onClicked: root.openFolderPicker()
             }
           }
 
