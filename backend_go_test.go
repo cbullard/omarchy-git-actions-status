@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -27,6 +28,43 @@ func TestGitHubName(t *testing.T) {
 		if actual := githubName(remote); actual != expected {
 			t.Errorf("githubName(%q) = %q, want %q", remote, actual, expected)
 		}
+	}
+}
+
+func TestGitHubCLIConnectionError(t *testing.T) {
+	tests := []struct {
+		name   string
+		stderr string
+		err    error
+		want   string
+	}{
+		{
+			name: "missing CLI", err: exec.ErrNotFound,
+			want: "GitHub CLI is not installed. Install gh, then run gh auth login.",
+		},
+		{
+			name: "login required", stderr: "To get started with GitHub CLI, run gh auth login",
+			want: "GitHub CLI is not authenticated. Run gh auth login in a terminal.",
+		},
+		{
+			name: "empty authentication failure", err: errors.New("exit status 1"),
+			want: "GitHub CLI is not authenticated. Run gh auth login in a terminal.",
+		},
+		{
+			name: "expired login", stderr: "gh: Bad credentials (HTTP 401)",
+			want: "GitHub CLI is not authenticated. Run gh auth login in a terminal.",
+		},
+		{
+			name: "network failure", stderr: "error connecting to api.github.com",
+			want: "error connecting to api.github.com",
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			if actual := githubCLIConnectionError(test.stderr, test.err); actual != test.want {
+				t.Fatalf("githubCLIConnectionError() = %q, want %q", actual, test.want)
+			}
+		})
 	}
 }
 

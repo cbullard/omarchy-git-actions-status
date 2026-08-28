@@ -190,11 +190,16 @@ Panel {
 
   function sourceConnectionDetail(source) {
     if (source.type === "github") {
-      if (source.authMode === "token") return "GitHub token authentication"
-      return "GitHub CLI authentication"
+      if (source.authMode === "token") return "Uses an access token stored in the desktop keyring."
+      return "Automatically uses your existing gh login."
     }
     return String(source.baseUrl || (source.type === "gitlab" ? "GitLab"
       : source.type === "gitea" ? "Gitea" : "Forgejo"))
+  }
+
+  function sourceDisplayName(source) {
+    if (source.type === "github" && source.authMode !== "token") return "GitHub CLI"
+    return String(source.name || "Connection")
   }
 
   function sourceIsEditable(source) {
@@ -1905,10 +1910,19 @@ Panel {
             foreground: root.foreground
           }
 
+          Text {
+            width: parent.width
+            text: "GitHub CLI is used automatically when you are signed in with gh. Add another connection for an additional GitHub account or a Forgejo, Gitea, or GitLab server."
+            color: Qt.darker(root.foreground, 1.3)
+            font.family: Style.font.family
+            font.pixelSize: Style.font.caption
+            wrapMode: Text.WordWrap
+          }
+
           Button {
             id: addConnectionButton
             width: parent.width
-            text: "Add connection"
+            text: "Add another connection"
             bordered: true
             hasCursor: root.targetHasCursor(this)
             foreground: root.foreground
@@ -1951,7 +1965,7 @@ Panel {
 
               Text {
                 width: parent.width
-                text: modelData.name || "Connection"
+                text: root.sourceDisplayName(modelData)
                 color: root.foreground
                 font.family: Style.font.family
                 font.pixelSize: Style.font.body
@@ -2091,7 +2105,7 @@ Panel {
 
               Text {
                 width: parent.width - closeConnectionEditorButton.width - parent.spacing
-                text: root.editingSourceId === "" ? "Add connection" : "Edit connection"
+                text: root.editingSourceId === "" ? "Add another connection" : "Edit connection"
                 color: root.foreground
                 font.family: Style.font.family
                 font.pixelSize: Style.font.title
@@ -2122,7 +2136,7 @@ Panel {
               value: root.sourceTypeDraft
               options: [
                 { value: "", label: "Select source" },
-                { value: "github-token", label: "GitHub" },
+                { value: "github-token", label: "GitHub (access token)" },
                 { value: "forgejo", label: "Forgejo" },
                 { value: "gitea", label: "Gitea" },
                 { value: "gitlab", label: "GitLab" }
@@ -2148,7 +2162,7 @@ Panel {
 
               Text {
                 width: parent.width
-                text: root.sourceTypeDraft === "github-token" ? "GitHub"
+                text: root.sourceTypeDraft === "github-token" ? "GitHub (access token)"
                   : root.sourceTypeDraft === "gitea" ? "Gitea"
                   : root.sourceTypeDraft === "gitlab" ? "GitLab" : "Forgejo"
                 color: root.foreground

@@ -895,6 +895,21 @@ func repositoriesForSource(source Source) ([]RemoteRepo, error) {
 	}
 }
 
+func githubCLIConnectionError(stderr string, err error) string {
+	detail := strings.TrimSpace(stderr)
+	if errors.Is(err, exec.ErrNotFound) {
+		return "GitHub CLI is not installed. Install gh, then run gh auth login."
+	}
+	lower := strings.ToLower(detail)
+	if detail == "" || strings.Contains(lower, "gh auth login") ||
+		strings.Contains(lower, "not authenticated") || strings.Contains(lower, "not logged") ||
+		strings.Contains(lower, "no hosts configured") || strings.Contains(lower, "bad credentials") ||
+		strings.Contains(lower, "http 401") {
+		return "GitHub CLI is not authenticated. Run gh auth login in a terminal."
+	}
+	return detail
+}
+
 func testSource(source Source, token string) SourceStatus {
 	result := SourceStatus{Source: source, State: "error"}
 	if source.Type == "github" {
@@ -918,10 +933,7 @@ func testSource(source Source, token string) SourceStatus {
 		}
 		stdout, stderr, err := runCommand(15*time.Second, "gh", "api", "user", "--jq", ".login")
 		if err != nil {
-			result.Error = strings.TrimSpace(stderr)
-			if result.Error == "" {
-				result.Error = "GitHub CLI is not authenticated"
-			}
+			result.Error = githubCLIConnectionError(stderr, err)
 			return result
 		}
 		result.State = "connected"
