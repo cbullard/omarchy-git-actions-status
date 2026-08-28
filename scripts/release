@@ -1,0 +1,157 @@
+#!/usr/bin/env bash
+
+set -euo pipefail
+
+usage() {
+  cat <<'EOF'
+Usage: scripts/release [--check] [--yes] <version> <notes-file>
+
+Examples:
+  scripts/release --check 1.6.2 release-notes/v1.6.2.md
+  scripts/release 1.6.2 release-notes/v1.6.2.md
+
+--check validates the release without creating a tag or GitHub Release.
+--yes skips the final interactive confirmation.
+EOF
+}
+
+check_only=false
+assume_yes=false
+
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --check)
+      check_only=true
+      shift
+      ;;
+    --yes)
+      assume_yes=true
+      shift
+      ;;
+    -h|--help)
+      usage
+      exit 0
+      ;;
+    --*)
+      printf 'Unknown option: %s\n' "$1" >&2
+      usage >&2
+      exit 2
+      ;;
+    *)
+      break
+      ;;
+  esac
+done
+
+if [[ $# -ne 2 ]]; then
+  usage >&2
+  exit 2
+fi
+
+version="${1#v}"
+tag="v$version"
+notes_file="$2"
+script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+repo_root="$(cd "$script_dir/.." && pwd)"
+cd "$repo_root"
+
+if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+  printf 'Version must use X.Y.Z format, received: %s\n' "$1" >&2
+  exit 1
+fi
+
+for command in git gh go qmllint omarchy; do
+  if ! command -v "$command" >/dev/null 2>&1; then
+    printf 'Required command is unavailable: %s\n' "$command" >&2
+    exit 1
+  fi
+done
+
+if [[ ! -s "$notes_file" ]]; then
+  printf 'Release notes are missing or empty: %s\n' "$notes_file" >&2
+  exit 1
+fi
+if ! grep -Eq '^[[:space:]]*[-*+] ' "$notes_file"; then
+  printf 'Release notes must contain at least one Markdown bullet for the GAS update dialog.\n' >&2
+  exit 1
+fi
+
+manifest_version="$(sed -n 's/^[[:space:]]*"version":[[:space:]]*"\([^"]*\)".*/\1/p' manifest.json)"
+if [[ "$manifest_version" != "$version" ]]; then
+  printf 'manifest.json is version %s, but the requested release is %s.\n' "$manifest_version" "$version" >&2
+  exit 1
+fi
+
+if [[ "$(git branch --show-current)" != "main" ]]; then
+  printf 'Releases must be created from main.\n' >&2
+  exit 1
+fi
+if [[ -n "$(git status --porcelain)" ]]; then
+  printf 'The working tree must be clean before releasing.\n' >&2
+  exit 1
+fi
+
+printf 'Fetching main and tags from origin…\n'
+git fetch origin main --tags
+
+local_commit="$(git rev-parse HEAD)"
+remote_commit="$(git rev-parse origin/main)"
+if [[ "$local_commit" != "$remote_commit" ]]; then
+  printf 'Local main must exactly match origin/main before releasing.\n' >&2
+  printf 'Local:  %s\nRemote: %s\n' "$local_commit" "$remote_commit" >&2
+  exit 1
+fi
+
+tag_exists=false
+if git rev-parse -q --verify "refs/tags/$tag" >/dev/null; then
+  tag_commit="$(git rev-list -n 1 "$tag")"
+  if [[ "$tag_commit" != "$local_commit" ]]; then
+    printf 'Tag %s already points to a different commit: %s\n' "$tag" "$tag_commit" >&2
+    exit 1
+  fi
+  tag_exists=true
+fi
+
+if gh release view "$tag" --json url >/dev/null 2>&1; then
+  printf 'GitHub Release %s already exists.\n' "$tag" >&2
+  exit 1
+fi
+gh auth status --hostname github.com >/dev/null
+
+printf 'Running release validation…\n'
+go test ./...
+qmllint Panel.qml FolderPicker.qml
+omarchy plugin validate "$repo_root"
+git diff --check
+
+printf 'Release %s is valid.\n' "$tag"
+if $check_only; then
+  exit 0
+fi
+
+if ! $assume_yes; then
+  printf '\nRelease notes:\n'
+  sed -n '1,120p' "$notes_file"
+  printf '\nPublish %s from %s? [y/N] ' "$tag" "$local_commit"
+  read -r answer
+  case "$answer" in
+    y|Y|yes|YES)
+      ;;
+    *)
+      printf 'Release canceled.\n'
+      exit 1
+      ;;
+  esac
+fi
+
+if ! $tag_exists; then
+  git tag -a "$tag" -m "GAS $tag"
+  git push origin "$tag"
+fi
+
+gh release create "$tag" \
+  --verify-tag \
+  --title "GAS $tag" \
+  --notes-file "$notes_file"
+
+printf 'Published GAS %s.\n' "$tag"

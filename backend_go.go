@@ -202,6 +202,58 @@ type SeenRun struct {
 	State string `json:"state"`
 }
 
+type UpdateCheckCache struct {
+	Schema           int      `json:"schema"`
+	CheckedAt        int64    `json:"checkedAt"`
+	CheckState       string   `json:"checkState,omitempty"`
+	ReleaseTag       string   `json:"releaseTag,omitempty"`
+	ReleaseName      string   `json:"releaseName,omitempty"`
+	ReleaseURL       string   `json:"releaseUrl,omitempty"`
+	ReleaseNotes     []string `json:"releaseNotes,omitempty"`
+	PublishedAt      string   `json:"publishedAt,omitempty"`
+	AvailableVersion string   `json:"availableVersion,omitempty"`
+}
+
+type PluginUpdateStatus struct {
+	State            string   `json:"state"`
+	InstalledVersion string   `json:"installedVersion,omitempty"`
+	AvailableVersion string   `json:"availableVersion,omitempty"`
+	LocalCommit      string   `json:"localCommit,omitempty"`
+	ReleaseTag       string   `json:"releaseTag,omitempty"`
+	ReleaseName      string   `json:"releaseName,omitempty"`
+	ReleaseURL       string   `json:"releaseUrl,omitempty"`
+	ReleaseNotes     []string `json:"releaseNotes,omitempty"`
+	PublishedAt      string   `json:"publishedAt,omitempty"`
+	CheckedAt        int64    `json:"checkedAt,omitempty"`
+	Cached           bool     `json:"cached,omitempty"`
+}
+
+type pluginManifest struct {
+	Version string `json:"version"`
+}
+
+type githubPluginRelease struct {
+	TagName     string `json:"tag_name"`
+	Name        string `json:"name"`
+	Body        string `json:"body"`
+	HTMLURL     string `json:"html_url"`
+	PublishedAt string `json:"published_at"`
+	Draft       bool   `json:"draft"`
+	Prerelease  bool   `json:"prerelease"`
+}
+
+const updateCheckInterval = 24 * time.Hour
+const updateCacheSchema = 3
+
+const remoteManifestURL = "https://raw.githubusercontent.com/cbullard/omarchy-git-actions-status/%s/manifest.json"
+const latestPluginReleaseURL = "https://api.github.com/repos/cbullard/omarchy-git-actions-status/releases/latest"
+
+var pluginVersionPattern = regexp.MustCompile(`^v?([0-9]+)\.([0-9]+)\.([0-9]+)$`)
+var gitCommitPattern = regexp.MustCompile(`^[0-9a-fA-F]{40}$`)
+var markdownLinkPattern = regexp.MustCompile(`\[([^]]+)\]\([^)]+\)`)
+var numberedReleaseItemPattern = regexp.MustCompile(`^[0-9]+[.)]\s+(.+)$`)
+var errNoPublishedPluginRelease = errors.New("no published plugin release")
+
 var githubRemotePatterns = []*regexp.Regexp{
 	regexp.MustCompile(`(?i)^git@github\.com:([^/]+/[^/]+?)(?:\.git)?$`),
 	regexp.MustCompile(`(?i)^ssh://git@github\.com/([^/]+/[^/]+?)(?:\.git)?$`),
@@ -226,6 +278,10 @@ func seenPath() string {
 
 func triggerPath() string {
 	return filepath.Join(xdgPath("XDG_STATE_HOME", filepath.Join(".local", "state")), "omarchy", "github-actions", "push-trigger.json")
+}
+
+func updateCheckPath() string {
+	return filepath.Join(xdgPath("XDG_STATE_HOME", filepath.Join(".local", "state")), "omarchy", "github-actions", "update-check.json")
 }
 
 func defaultConfig() Config {
@@ -380,6 +436,242 @@ func runCommand(timeout time.Duration, name string, arguments ...string) (string
 		return stdout.String(), stderr.String(), fmt.Errorf("%s timed out", name)
 	}
 	return stdout.String(), stderr.String(), err
+}
+
+func updateCheckDue(checkedAt int64, now time.Time) bool {
+	return checkedAt <= 0 || now.Unix()-checkedAt >= int64(updateCheckInterval/time.Second)
+}
+
+func shouldUseUpdateCache(cache UpdateCheckCache, now time.Time, force bool) bool {
+	return !force && cache.Schema == updateCacheSchema && !updateCheckDue(cache.CheckedAt, now)
+}
+
+func readPluginVersion(manifestPath string) string {
+	data, err := os.ReadFile(manifestPath)
+	if err != nil || len(data) > 64<<10 {
+		return ""
+	}
+	var manifest pluginManifest
+	if json.Unmarshal(data, &manifest) != nil {
+		return ""
+	}
+	version := strings.TrimSpace(manifest.Version)
+	if len(version) > 64 {
+		return ""
+	}
+	return version
+}
+
+func normalizePluginVersion(value string) (string, bool) {
+	match := pluginVersionPattern.FindStringSubmatch(strings.TrimSpace(value))
+	if len(match) != 4 {
+		return "", false
+	}
+	parts := make([]string, 3)
+	for index := 1; index < len(match); index++ {
+		number, err := strconv.ParseUint(match[index], 10, 32)
+		if err != nil {
+			return "", false
+		}
+		parts[index-1] = strconv.FormatUint(number, 10)
+	}
+	return strings.Join(parts, "."), true
+}
+
+func comparePluginVersions(left, right string) (int, bool) {
+	leftVersion, leftOK := normalizePluginVersion(left)
+	rightVersion, rightOK := normalizePluginVersion(right)
+	if !leftOK || !rightOK {
+		return 0, false
+	}
+	leftParts := strings.Split(leftVersion, ".")
+	rightParts := strings.Split(rightVersion, ".")
+	for index := range leftParts {
+		leftNumber, _ := strconv.Atoi(leftParts[index])
+		rightNumber, _ := strconv.Atoi(rightParts[index])
+		if leftNumber < rightNumber {
+			return -1, true
+		}
+		if leftNumber > rightNumber {
+			return 1, true
+		}
+	}
+	return 0, true
+}
+
+func cleanReleaseHighlight(value string) string {
+	value = markdownLinkPattern.ReplaceAllString(value, "$1")
+	value = strings.NewReplacer("**", "", "__", "", "`", "").Replace(value)
+	value = strings.Join(strings.Fields(value), " ")
+	runes := []rune(value)
+	if len(runes) > 220 {
+		value = strings.TrimSpace(string(runes[:219])) + "…"
+	}
+	return value
+}
+
+func releaseHighlights(body string) []string {
+	highlights := []string{}
+	for _, line := range strings.Split(strings.ReplaceAll(body, "\r\n", "\n"), "\n") {
+		line = strings.TrimSpace(line)
+		if len(line) < 3 {
+			continue
+		}
+		var value string
+		if strings.HasPrefix(line, "- ") || strings.HasPrefix(line, "* ") || strings.HasPrefix(line, "+ ") {
+			value = line[2:]
+		} else if match := numberedReleaseItemPattern.FindStringSubmatch(line); len(match) == 2 {
+			value = match[1]
+		} else {
+			continue
+		}
+		value = cleanReleaseHighlight(value)
+		if value == "" {
+			continue
+		}
+		highlights = append(highlights, value)
+		if len(highlights) == 4 {
+			break
+		}
+	}
+	return highlights
+}
+
+func fetchLatestPluginRelease(endpoint string) (githubPluginRelease, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+	if err != nil {
+		return githubPluginRelease{}, err
+	}
+	request.Header.Set("Accept", "application/vnd.github+json")
+	request.Header.Set("User-Agent", "GAS-Omarchy-plugin")
+	response, err := http.DefaultClient.Do(request)
+	if err != nil {
+		return githubPluginRelease{}, err
+	}
+	defer response.Body.Close()
+	if response.StatusCode == http.StatusNotFound {
+		return githubPluginRelease{}, errNoPublishedPluginRelease
+	}
+	if response.StatusCode != http.StatusOK {
+		return githubPluginRelease{}, fmt.Errorf("GitHub releases returned HTTP %d", response.StatusCode)
+	}
+	data, err := io.ReadAll(io.LimitReader(response.Body, 512<<10))
+	if err != nil {
+		return githubPluginRelease{}, err
+	}
+	var release githubPluginRelease
+	if err := json.Unmarshal(data, &release); err != nil {
+		return githubPluginRelease{}, err
+	}
+	if release.Draft || release.Prerelease {
+		return githubPluginRelease{}, errors.New("latest plugin release is not stable")
+	}
+	if _, valid := normalizePluginVersion(release.TagName); !valid {
+		return githubPluginRelease{}, errors.New("latest plugin release has an invalid version tag")
+	}
+	if release.HTMLURL == "" {
+		return githubPluginRelease{}, errors.New("latest plugin release has no web URL")
+	}
+	return release, nil
+}
+
+func fetchRemoteVersion(reference string) string {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, fmt.Sprintf(remoteManifestURL, reference), nil)
+	if err != nil {
+		return ""
+	}
+	response, err := http.DefaultClient.Do(request)
+	if err != nil {
+		return ""
+	}
+	defer response.Body.Close()
+	if response.StatusCode != http.StatusOK {
+		return ""
+	}
+	data, err := io.ReadAll(io.LimitReader(response.Body, 64<<10))
+	if err != nil {
+		return ""
+	}
+	var manifest pluginManifest
+	if json.Unmarshal(data, &manifest) != nil {
+		return ""
+	}
+	version := strings.TrimSpace(manifest.Version)
+	if len(version) > 64 {
+		return ""
+	}
+	return version
+}
+
+func updateStatusFromCache(localCommit, installedVersion string, cache UpdateCheckCache, cached bool) PluginUpdateStatus {
+	state := cache.CheckState
+	if state == "" {
+		state = "unavailable"
+	}
+	if comparison, valid := comparePluginVersions(cache.AvailableVersion, installedVersion); valid {
+		state = "current"
+		if comparison > 0 {
+			state = "available"
+		}
+	}
+	return PluginUpdateStatus{
+		State: state, InstalledVersion: installedVersion, AvailableVersion: cache.AvailableVersion,
+		LocalCommit: localCommit, ReleaseTag: cache.ReleaseTag, ReleaseName: cache.ReleaseName,
+		ReleaseURL: cache.ReleaseURL, ReleaseNotes: cache.ReleaseNotes, PublishedAt: cache.PublishedAt,
+		CheckedAt: cache.CheckedAt, Cached: cached,
+	}
+}
+
+func pluginUpdateStatus(now time.Time, force bool) PluginUpdateStatus {
+	launcherPath, err := backendLauncherPath()
+	if err != nil {
+		return PluginUpdateStatus{State: "unavailable"}
+	}
+	pluginDirectory := filepath.Dir(launcherPath)
+	installedVersion := readPluginVersion(filepath.Join(pluginDirectory, "manifest.json"))
+	stdout, _, err := runCommand(5*time.Second, "git", "-C", pluginDirectory, "rev-parse", "HEAD")
+	if err != nil {
+		return PluginUpdateStatus{State: "unavailable", InstalledVersion: installedVersion}
+	}
+	localCommit := strings.ToLower(strings.TrimSpace(stdout))
+	if !gitCommitPattern.MatchString(localCommit) {
+		return PluginUpdateStatus{State: "unavailable", InstalledVersion: installedVersion}
+	}
+	dirty, _, err := runCommand(5*time.Second, "git", "-C", pluginDirectory, "status", "--porcelain", "--untracked-files=no")
+	if err != nil || strings.TrimSpace(dirty) != "" {
+		return PluginUpdateStatus{State: "development", InstalledVersion: installedVersion, LocalCommit: localCommit}
+	}
+
+	var cache UpdateCheckCache
+	_ = loadJSON(updateCheckPath(), &cache)
+	if shouldUseUpdateCache(cache, now, force) {
+		return updateStatusFromCache(localCommit, installedVersion, cache, true)
+	}
+
+	cache = UpdateCheckCache{
+		Schema: updateCacheSchema, CheckedAt: now.Unix(), CheckState: "unavailable",
+	}
+	release, err := fetchLatestPluginRelease(latestPluginReleaseURL)
+	if errors.Is(err, errNoPublishedPluginRelease) {
+		cache.CheckState = "no-releases"
+	} else if err == nil {
+		releaseVersion, _ := normalizePluginVersion(release.TagName)
+		manifestVersion, manifestValid := normalizePluginVersion(fetchRemoteVersion(release.TagName))
+		if manifestValid && manifestVersion == releaseVersion {
+			cache.ReleaseTag = release.TagName
+			cache.ReleaseName = strings.TrimSpace(release.Name)
+			cache.ReleaseURL = release.HTMLURL
+			cache.ReleaseNotes = releaseHighlights(release.Body)
+			cache.PublishedAt = release.PublishedAt
+			cache.AvailableVersion = manifestVersion
+		}
+	}
+	_ = saveJSON(updateCheckPath(), cache)
+	return updateStatusFromCache(localCommit, installedVersion, cache, false)
 }
 
 func githubName(remote string) string {
@@ -1989,6 +2281,15 @@ func execute(arguments []string) error {
 		return printJSON(options)
 	case "sources":
 		return printJSON(sourceStatuses(current))
+	case "update-status":
+		force := false
+		if len(arguments) > 1 {
+			if len(arguments) != 2 || arguments[1] != "--force" {
+				return errors.New("update-status only accepts --force")
+			}
+			force = true
+		}
+		return printJSON(pluginUpdateStatus(time.Now(), force))
 	case "save-source":
 		if len(arguments) < 4 {
 			return errors.New("source id, name, and instance URL are required")

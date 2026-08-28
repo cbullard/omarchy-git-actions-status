@@ -64,9 +64,20 @@ Panel {
   property bool removeSourceConfirmOpen: false
   property string pendingRemoveSourceId: ""
   property string pendingRemoveSourceName: ""
+  property bool updateDialogOpen: false
   property bool helpOpen: false
   property string launcherState: "not-installed"
   property string launcherMessage: ""
+  property string pluginUpdateState: "unknown"
+  property string installedPluginVersion: ""
+  property string availablePluginVersion: ""
+  property string localPluginCommit: ""
+  property string pluginReleaseTag: ""
+  property string pluginReleaseName: ""
+  property string pluginReleaseURL: ""
+  property var pluginReleaseNotes: []
+  property string pluginReleasePublishedAt: ""
+  property string pluginUpdateMessage: ""
   property bool externalFocusTrackingReady: false
   property string externalFocusAddress: ""
   property int externalFocusWorkspaceId: -1
@@ -79,6 +90,7 @@ Panel {
     + 0.7152 * foreground.g + 0.0722 * foreground.b
   readonly property color successColor: foregroundLuminance > 0.5
     ? "#4ade80" : "#15803d"
+  readonly property bool pluginUpdateAvailable: pluginUpdateState === "available"
   readonly property bool checkingActive: manualChecking
     || (pushDetectionActive && !pushRunDetected)
   readonly property color stateColor: checkingActive ? checkingColor
@@ -110,7 +122,8 @@ Panel {
   }
 
   function dismissFromKeyboard() {
-    if (helpOpen) closeHelp()
+    if (updateDialogOpen) closeUpdateDetails()
+    else if (helpOpen) closeHelp()
     else if (deselectConfirmOpen) cancelDeselectRepository()
     else if (removeSourceConfirmOpen) cancelRemoveSource()
     else if (sourceEditorOpen) {
@@ -135,6 +148,33 @@ Panel {
   function toggleHelp() {
     if (helpOpen) closeHelp()
     else openHelp()
+  }
+
+  function updateLabel() {
+    return availablePluginVersion !== ""
+      ? "GAS v" + availablePluginVersion
+      : "A newer GAS revision"
+  }
+
+  function updateURL() {
+    return pluginReleaseURL !== ""
+      ? pluginReleaseURL
+      : "https://github.com/cbullard/omarchy-git-actions-status/releases"
+  }
+
+  function showUpdateDetails() {
+    if (helpOpen) closeHelp()
+    updateDialog.selectedIndex = 1
+    updateDialogOpen = true
+    keyboardCursorActive = false
+  }
+
+  function closeUpdateDetails() {
+    updateDialogOpen = false
+    keyboardCursorActive = true
+    Qt.callLater(function() {
+      if (root.opened) keyCatcher.forceActiveFocus()
+    })
   }
 
   function switchPanel(direction) {
@@ -318,6 +358,7 @@ Panel {
         appendKeyboardTarget(targets, cancelSourceButton)
         appendKeyboardTarget(targets, saveSourceButton)
       } else {
+        if (pluginUpdateAvailable) appendKeyboardTarget(targets, viewUpdateButton)
         appendKeyboardTarget(targets, launcherButton)
         appendKeyboardTarget(targets, rootField)
         appendKeyboardTarget(targets, browseButton)
@@ -488,6 +529,21 @@ Panel {
     launcherProcess.running = true
   }
 
+  function checkForPluginUpdate(force) {
+    if (pluginUpdateProcess.running) return
+    force = force === true
+    if (force) pluginUpdateMessage = ""
+    pluginUpdateProcess.manualRequest = force
+    pluginUpdateProcess.command = force
+      ? [backend, "update-status", "--force"]
+      : [backend, "update-status"]
+    pluginUpdateProcess.running = true
+  }
+
+  function manuallyCheckForPluginUpdate() {
+    checkForPluginUpdate(true)
+  }
+
   function toggleLauncher() {
     if (launcherProcess.running) return
     launcherMessage = ""
@@ -498,7 +554,8 @@ Panel {
   }
 
   function keyboardInputBlocked() {
-    return helpOpen
+    return updateDialogOpen
+      || helpOpen
       || deselectConfirmOpen
       || removeSourceConfirmOpen
       || repoPicker.popupOpen
@@ -946,6 +1003,7 @@ Panel {
   Component.onCompleted: {
     loadConfig()
     checkLauncher()
+    checkForPluginUpdate()
   }
   onOpenedChanged: if (opened) {
     acknowledgeStatus()
@@ -960,6 +1018,7 @@ Panel {
   } else {
     externalFocusArmTimer.stop()
     externalFocusTrackingReady = false
+    updateDialogOpen = false
     helpOpen = false
     cancelDeselectRepository()
     cancelRemoveSource()
@@ -1025,6 +1084,13 @@ Panel {
     interval: 5000
     repeat: false
     onTriggered: root.clearSourceTestResult()
+  }
+
+  Timer {
+    interval: 86400000
+    running: true
+    repeat: true
+    onTriggered: root.checkForPluginUpdate()
   }
 
   Process {
@@ -1248,6 +1314,54 @@ Panel {
   }
 
   Process {
+    id: pluginUpdateProcess
+    property bool manualRequest: false
+    command: []
+    stdout: StdioCollector {
+      waitForEnd: true
+      onStreamFinished: {
+        try {
+          var value = JSON.parse(text)
+          root.pluginUpdateState = String(value.state || "unknown")
+          root.installedPluginVersion = String(value.installedVersion || "")
+          root.availablePluginVersion = String(value.availableVersion || "")
+          root.localPluginCommit = String(value.localCommit || "")
+          root.pluginReleaseTag = String(value.releaseTag || "")
+          root.pluginReleaseName = String(value.releaseName || "")
+          root.pluginReleaseURL = String(value.releaseUrl || "")
+          root.pluginReleaseNotes = value.releaseNotes instanceof Array
+            ? value.releaseNotes : []
+          root.pluginReleasePublishedAt = String(value.publishedAt || "")
+          if (pluginUpdateProcess.manualRequest) {
+            if (root.pluginUpdateState === "available") {
+              root.pluginUpdateMessage = ""
+              Qt.callLater(root.showUpdateDetails)
+            } else if (root.pluginUpdateState === "current") {
+              root.pluginUpdateMessage = "You're up to date."
+            } else if (root.pluginUpdateState === "development") {
+              root.pluginUpdateMessage = "Update checks are disabled for development copies."
+            } else if (root.pluginUpdateState === "no-releases") {
+              root.pluginUpdateMessage = "No published GAS releases found yet."
+            } else {
+              root.pluginUpdateMessage = "Couldn't check for updates. Try again later."
+            }
+          }
+        } catch (error) {
+          root.pluginUpdateState = "unknown"
+          root.pluginReleaseNotes = []
+          if (pluginUpdateProcess.manualRequest)
+            root.pluginUpdateMessage = "Couldn't check for updates. Try again later."
+        }
+      }
+    }
+    onExited: function(code) {
+      if (manualRequest && code !== 0)
+        root.pluginUpdateMessage = "Couldn't check for updates. Try again later."
+      manualRequest = false
+    }
+  }
+
+  Process {
     id: launcherProcess
     property string actionKind: ""
     command: []
@@ -1287,7 +1401,9 @@ Panel {
     open: root.opened
     focusTarget: keyCatcher
     contentWidth: panel.fittedContentWidth(Style.space(420))
-    contentHeight: root.helpOpen
+    contentHeight: root.updateDialogOpen
+      ? panel.fittedContentHeight(updateDialogCard.naturalHeight + Style.space(24))
+      : root.helpOpen
       ? panel.fittedContentHeight(helpCard.naturalHeight + Style.space(24))
       : root.currentTab === "setup"
       ? panel.cappedContentHeight(panel.screenH > 0 ? panel.screenH * 0.8 : Style.space(720))
@@ -1299,6 +1415,10 @@ Panel {
       focus: true
       Keys.priority: Keys.BeforeItem
       Keys.onPressed: function(event) {
+        if (root.updateDialogOpen) {
+          if (updateDialog.handleKey(event)) event.accepted = true
+          return
+        }
         if (root.deselectConfirmOpen) {
           if (deselectConfirm.handleKey(event)) event.accepted = true
           return
@@ -1330,6 +1450,10 @@ Panel {
             && event.key === Qt.Key_R
             && !(event.modifiers & (Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier))) {
           root.manualRefresh()
+        } else if (root.pluginUpdateAvailable
+            && event.key === Qt.Key_U
+            && !(event.modifiers & (Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier))) {
+          root.showUpdateDetails()
         } else if (event.text === "1" || event.key === Qt.Key_1) {
           root.selectTab(0)
         } else if (event.text === "2" || event.key === Qt.Key_2) {
@@ -1387,7 +1511,9 @@ Panel {
 
           Row {
             id: headerTitle
-            width: parent.width - headerLogo.width - helpButton.width - refreshButton.width - parent.spacing * 3
+            width: parent.width - headerLogo.width - helpButton.width - refreshButton.width
+              - parent.spacing * 3
+              - (updateButton.visible ? updateButton.width + parent.spacing : 0)
             anchors.verticalCenter: parent.verticalCenter
             spacing: Style.spacing.sm
 
@@ -1410,6 +1536,20 @@ Panel {
               font.pixelSize: Style.font.bodySmall
               elide: Text.ElideRight
             }
+          }
+
+          Button {
+            id: updateButton
+            visible: root.pluginUpdateAvailable
+            anchors.verticalCenter: parent.verticalCenter
+            text: "UPDATE"
+            tooltipText: root.updateLabel() + " update available"
+            bordered: false
+            foreground: root.checkingColor
+            fontSize: Style.font.caption
+            horizontalPadding: Style.spacing.sm
+            verticalPadding: 0
+            onClicked: root.showUpdateDetails()
           }
 
           PanelActionButton {
@@ -1696,6 +1836,59 @@ Panel {
           visible: root.currentTab === "setup"
           width: parent.width
           spacing: Style.spacing.lg
+
+          Column {
+            visible: root.pluginUpdateAvailable
+            width: parent.width
+            spacing: Style.spacing.sm
+
+            PanelSectionHeader {
+              text: "UPDATE AVAILABLE"
+              foreground: root.checkingColor
+            }
+
+            Text {
+              width: parent.width
+              text: root.updateLabel() + " is a published release. Updates are not installed automatically and marketplace verification is not checked by GAS."
+              color: root.foreground
+              font.family: Style.font.family
+              font.pixelSize: Style.font.body
+              font.bold: true
+              wrapMode: Text.WordWrap
+            }
+
+            Text {
+              width: parent.width
+              text: "Review the update, then run: omarchy plugin update io.github.cbullard.github-actions"
+              color: Qt.darker(root.foreground, 1.3)
+              font.family: Style.font.family
+              font.pixelSize: Style.font.caption
+              wrapMode: Text.WordWrap
+            }
+
+            Button {
+              id: viewUpdateButton
+              width: parent.width
+              text: "View full release notes"
+              bordered: true
+              hasCursor: root.targetHasCursor(this)
+              foreground: root.checkingColor
+              onClicked: Qt.openUrlExternally(root.updateURL())
+            }
+
+            Item {
+              width: parent.width
+              height: Style.spacing.lg
+
+              Rectangle {
+                anchors.left: parent.left
+                anchors.right: parent.right
+                anchors.verticalCenter: parent.verticalCenter
+                height: 1
+                color: Qt.darker(root.foreground, 1.8)
+              }
+            }
+          }
 
           PanelSectionHeader {
             text: "LAUNCHER"
@@ -2327,6 +2520,229 @@ Panel {
     }
 
     Item {
+      id: updateDialog
+      anchors.fill: parent
+      visible: root.updateDialogOpen
+      z: 9
+
+      property int selectedIndex: 1
+
+      function handleKey(event) {
+        if (!root.updateDialogOpen) return false
+
+        if (event.key === Qt.Key_Escape) {
+          root.closeUpdateDetails()
+          return true
+        }
+        if (event.key === Qt.Key_Left || event.key === Qt.Key_Right
+            || event.key === Qt.Key_Tab || event.key === Qt.Key_Backtab) {
+          selectedIndex = selectedIndex === 0 ? 1 : 0
+          return true
+        }
+        if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter
+            || event.key === Qt.Key_Space) {
+          if (selectedIndex === 0) Qt.openUrlExternally(root.updateURL())
+          else root.closeUpdateDetails()
+          return true
+        }
+        return true
+      }
+
+      Rectangle {
+        anchors.fill: parent
+        color: Util.alpha(Color.background, 0.72)
+
+        MouseArea {
+          anchors.fill: parent
+          onClicked: root.closeUpdateDetails()
+        }
+      }
+
+      BorderSurface {
+        id: updateDialogCard
+        readonly property real naturalHeight: updateDialogContent.implicitHeight
+          + contentTopInset + contentBottomInset
+
+        width: Math.min(parent.width - Style.space(24), Style.space(400))
+        height: Math.min(naturalHeight, parent.height - Style.space(24))
+        anchors.centerIn: parent
+        color: Color.background
+        borderSpec: Border.flat(root.checkingColor,
+          Math.max(1, Style.normalBorderWidth))
+        padding: Style.space(18)
+        radius: Style.cornerRadius
+
+        MouseArea {
+          anchors.fill: parent
+          onClicked: function(mouse) { mouse.accepted = true }
+        }
+
+        Flickable {
+          anchors.fill: parent
+          anchors.leftMargin: updateDialogCard.contentLeftInset
+          anchors.rightMargin: updateDialogCard.contentRightInset
+          anchors.topMargin: updateDialogCard.contentTopInset
+          anchors.bottomMargin: updateDialogCard.contentBottomInset
+          contentWidth: width
+          contentHeight: updateDialogContent.implicitHeight
+          clip: true
+          boundsBehavior: Flickable.StopAtBounds
+
+          Column {
+            id: updateDialogContent
+            width: parent.width
+            spacing: Style.spacing.md
+
+            Text {
+              width: parent.width
+              text: root.updateLabel() + " is available"
+              color: root.checkingColor
+              font.family: Style.font.family
+              font.pixelSize: Style.font.title
+              font.bold: true
+            }
+
+            Column {
+              visible: root.pluginReleaseNotes.length > 0
+              width: parent.width
+              spacing: Style.spacing.sm
+
+              Text {
+                width: parent.width
+                text: "WHAT'S NEW"
+                color: root.checkingColor
+                font.family: Style.font.family
+                font.pixelSize: Style.font.caption
+                font.bold: true
+              }
+
+              Repeater {
+                model: root.pluginReleaseNotes
+
+                Row {
+                  required property var modelData
+                  width: parent.width
+                  spacing: Style.spacing.sm
+
+                  Text {
+                    id: releaseNoteBullet
+                    width: Style.space(10)
+                    text: "•"
+                    color: root.checkingColor
+                    font.family: Style.font.family
+                    font.pixelSize: Style.font.body
+                  }
+
+                  Text {
+                    width: parent.width - releaseNoteBullet.width - parent.spacing
+                    text: String(modelData)
+                    color: root.foreground
+                    font.family: Style.font.family
+                    font.pixelSize: Style.font.bodySmall
+                    wrapMode: Text.WordWrap
+                  }
+                }
+              }
+            }
+
+            Text {
+              visible: root.pluginReleaseNotes.length === 0
+              width: parent.width
+              text: "A new published release is ready. Open the full release notes to review its changes."
+              color: root.foreground
+              font.family: Style.font.family
+              font.pixelSize: Style.font.body
+              wrapMode: Text.WordWrap
+            }
+
+            Text {
+              width: parent.width
+              text: "TO UPDATE"
+              color: root.checkingColor
+              font.family: Style.font.family
+              font.pixelSize: Style.font.caption
+              font.bold: true
+            }
+
+            Text {
+              width: parent.width
+              text: "Close GAS, then run this command in a terminal:"
+              color: root.foreground
+              font.family: Style.font.family
+              font.pixelSize: Style.font.bodySmall
+              wrapMode: Text.WordWrap
+            }
+
+            BorderSurface {
+              width: parent.width
+              height: updateCommandText.implicitHeight
+                + contentTopInset + contentBottomInset
+              color: Util.alpha(root.foreground, 0.06)
+              borderSpec: Border.flat(Util.alpha(root.foreground, 0.35),
+                Math.max(1, Style.normalBorderWidth))
+              padding: Style.spacing.md
+              radius: Style.cornerRadius
+
+              Text {
+                id: updateCommandText
+                anchors.left: parent.left
+                anchors.right: parent.right
+                anchors.top: parent.top
+                anchors.leftMargin: parent.contentLeftInset
+                anchors.rightMargin: parent.contentRightInset
+                anchors.topMargin: parent.contentTopInset
+                text: "omarchy plugin update io.github.cbullard.github-actions"
+                color: root.foreground
+                font.family: Style.font.family
+                font.pixelSize: Style.font.caption
+                font.bold: true
+                wrapMode: Text.WrapAnywhere
+              }
+            }
+
+            Text {
+              width: parent.width
+              text: "GAS never installs an update automatically. Only published releases trigger this notification."
+              color: Qt.darker(root.foreground, 1.3)
+              font.family: Style.font.family
+              font.pixelSize: Style.font.caption
+              wrapMode: Text.WordWrap
+            }
+
+            Row {
+              width: parent.width
+              spacing: Style.spacing.md
+
+              Button {
+                width: (parent.width - parent.spacing) / 2
+                text: "Full release notes"
+                bordered: true
+                selected: updateDialog.selectedIndex === 0
+                foreground: root.checkingColor
+                onHovered: function(isHovered) {
+                  if (isHovered) updateDialog.selectedIndex = 0
+                }
+                onClicked: Qt.openUrlExternally(root.updateURL())
+              }
+
+              Button {
+                width: (parent.width - parent.spacing) / 2
+                text: "Close"
+                bordered: true
+                selected: updateDialog.selectedIndex === 1
+                foreground: root.foreground
+                onHovered: function(isHovered) {
+                  if (isHovered) updateDialog.selectedIndex = 1
+                }
+                onClicked: root.closeUpdateDetails()
+              }
+            }
+          }
+        }
+      }
+    }
+
+    Item {
       anchors.fill: parent
       visible: root.helpOpen
       z: 9
@@ -2400,6 +2816,47 @@ Panel {
             }
           }
 
+          Row {
+            width: parent.width
+            spacing: Style.spacing.md
+
+            Text {
+              width: parent.width - manualUpdateCheckButton.width - parent.spacing
+              anchors.verticalCenter: parent.verticalCenter
+              text: root.installedPluginVersion !== ""
+                ? "Version " + root.installedPluginVersion
+                : "Version unavailable"
+              color: Qt.darker(root.foreground, 1.3)
+              font.family: Style.font.family
+              font.pixelSize: Style.font.caption
+            }
+
+            Button {
+              id: manualUpdateCheckButton
+              anchors.verticalCenter: parent.verticalCenter
+              text: pluginUpdateProcess.running ? "Checking…" : "Check for updates"
+              tooltipText: "Check GitHub for a published GAS release"
+              bordered: true
+              foreground: root.checkingColor
+              fontSize: Style.font.caption
+              horizontalPadding: Style.spacing.sm
+              verticalPadding: Style.spacing.xs
+              enabled: !pluginUpdateProcess.running
+              onClicked: root.manuallyCheckForPluginUpdate()
+            }
+          }
+
+          Text {
+            visible: root.pluginUpdateMessage !== ""
+            width: parent.width
+            text: root.pluginUpdateMessage
+            color: root.pluginUpdateState === "current"
+              ? root.successColor : Qt.darker(root.foreground, 1.3)
+            font.family: Style.font.family
+            font.pixelSize: Style.font.caption
+            wrapMode: Text.WordWrap
+          }
+
           Text {
             width: parent.width
             text: "Keyboard and launcher shortcuts"
@@ -2421,6 +2878,7 @@ Panel {
               { keys: "↑  ↓", action: "Move through controls" },
               { keys: "Enter / Space", action: "Activate the highlighted control" },
               { keys: "R", action: "Refresh while on the Status tab" },
+              { keys: "U", action: "Show available GAS update details" },
               { keys: "Esc", action: "Close help, a dialog, or GAS" },
               { keys: "?", action: "Open or close this help" },
               { keys: "Tab / Shift+Tab", action: "Move to the next or previous bar panel" },

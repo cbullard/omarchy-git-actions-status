@@ -68,6 +68,167 @@ func TestGitHubCLIConnectionError(t *testing.T) {
 	}
 }
 
+func TestUpdateCheckDue(t *testing.T) {
+	now := time.Unix(2_000_000, 0)
+	if !updateCheckDue(0, now) {
+		t.Fatal("a missing update check timestamp should be due")
+	}
+	if updateCheckDue(now.Add(-23*time.Hour).Unix(), now) {
+		t.Fatal("an update check less than 24 hours old should remain cached")
+	}
+	if !updateCheckDue(now.Add(-24*time.Hour).Unix(), now) {
+		t.Fatal("an update check 24 hours old should be due")
+	}
+}
+
+func TestShouldUseUpdateCache(t *testing.T) {
+	now := time.Unix(2_000_000, 0)
+	cache := UpdateCheckCache{
+		Schema:    updateCacheSchema,
+		CheckedAt: now.Add(-time.Hour).Unix(),
+	}
+	if !shouldUseUpdateCache(cache, now, false) {
+		t.Fatal("a recent matching cache should be used for an automatic check")
+	}
+	if shouldUseUpdateCache(cache, now, true) {
+		t.Fatal("a manual check should bypass a recent cache")
+	}
+	cache.Schema = updateCacheSchema - 1
+	if shouldUseUpdateCache(cache, now, false) {
+		t.Fatal("an old cache schema should not be used")
+	}
+}
+
+func TestUpdateStatusFromCache(t *testing.T) {
+	local := "0123456789abcdef0123456789abcdef01234567"
+	cache := UpdateCheckCache{
+		Schema: updateCacheSchema, CheckedAt: 123, ReleaseTag: "v1.6.2",
+		ReleaseURL:   "https://github.com/cbullard/omarchy-git-actions-status/releases/tag/v1.6.2",
+		ReleaseNotes: []string{"Added update notifications"}, AvailableVersion: "1.6.2",
+	}
+	available := updateStatusFromCache(local, "1.6.1", cache, true)
+	if available.State != "available" || available.AvailableVersion != "1.6.2" ||
+		available.ReleaseTag != "v1.6.2" || len(available.ReleaseNotes) != 1 || !available.Cached {
+		t.Fatalf("available status = %#v", available)
+	}
+	current := updateStatusFromCache(local, "1.6.2", cache, false)
+	if current.State != "current" {
+		t.Fatalf("current status = %#v", current)
+	}
+	newer := updateStatusFromCache(local, "1.7.0", cache, false)
+	if newer.State != "current" {
+		t.Fatalf("newer installed status = %#v", newer)
+	}
+	invalid := updateStatusFromCache(local, "development", cache, false)
+	if invalid.State != "unavailable" {
+		t.Fatalf("invalid version status = %#v", invalid)
+	}
+	noReleases := updateStatusFromCache(local, "1.6.1", UpdateCheckCache{
+		Schema: updateCacheSchema, CheckState: "no-releases",
+	}, false)
+	if noReleases.State != "no-releases" {
+		t.Fatalf("no releases status = %#v", noReleases)
+	}
+}
+
+func TestNormalizeAndComparePluginVersions(t *testing.T) {
+	for input, expected := range map[string]string{
+		"1.6.2":        "1.6.2",
+		"v1.6.2":       "1.6.2",
+		"v01.006.0002": "1.6.2",
+	} {
+		actual, valid := normalizePluginVersion(input)
+		if !valid || actual != expected {
+			t.Fatalf("normalizePluginVersion(%q) = %q, %v; want %q", input, actual, valid, expected)
+		}
+	}
+	for _, invalid := range []string{"", "1.6", "release-1.6.2", "1.6.2-beta.1"} {
+		if _, valid := normalizePluginVersion(invalid); valid {
+			t.Fatalf("normalizePluginVersion(%q) unexpectedly succeeded", invalid)
+		}
+	}
+	for _, test := range []struct {
+		left  string
+		right string
+		want  int
+	}{
+		{left: "1.6.2", right: "1.6.1", want: 1},
+		{left: "v1.6.2", right: "1.6.2", want: 0},
+		{left: "1.6.2", right: "1.7.0", want: -1},
+		{left: "2.0.0", right: "1.99.99", want: 1},
+	} {
+		actual, valid := comparePluginVersions(test.left, test.right)
+		if !valid || actual != test.want {
+			t.Fatalf("comparePluginVersions(%q, %q) = %d, %v; want %d", test.left, test.right, actual, valid, test.want)
+		}
+	}
+}
+
+func TestReleaseHighlights(t *testing.T) {
+	body := `## What's new
+
+- Fixed the [folder picker](https://example.com/fix) crash.
+* **Improved:** GitHub CLI setup guidance.
+1. Added daily update notifications.
++ Added release-note details.
+- This fifth item should not be displayed.
+
+**Full Changelog**: https://example.com/changelog`
+	want := []string{
+		"Fixed the folder picker crash.",
+		"Improved: GitHub CLI setup guidance.",
+		"Added daily update notifications.",
+		"Added release-note details.",
+	}
+	if actual := releaseHighlights(body); !reflect.DeepEqual(actual, want) {
+		t.Fatalf("releaseHighlights() = %#v, want %#v", actual, want)
+	}
+}
+
+func TestFetchLatestPluginRelease(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		if request.Header.Get("Accept") != "application/vnd.github+json" {
+			t.Errorf("Accept header = %q", request.Header.Get("Accept"))
+		}
+		if request.Header.Get("User-Agent") == "" {
+			t.Error("User-Agent header is missing")
+		}
+		writer.Header().Set("Content-Type", "application/json")
+		_, _ = writer.Write([]byte(`{
+			"tag_name":"v1.6.2",
+			"name":"GAS v1.6.2",
+			"body":"- Fixed folder selection",
+			"html_url":"https://github.com/cbullard/omarchy-git-actions-status/releases/tag/v1.6.2",
+			"published_at":"2026-08-27T12:00:00Z"
+		}`))
+	}))
+	defer server.Close()
+
+	release, err := fetchLatestPluginRelease(server.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if release.TagName != "v1.6.2" || release.Name != "GAS v1.6.2" {
+		t.Fatalf("release = %#v", release)
+	}
+
+	notFoundServer := httptest.NewServer(http.NotFoundHandler())
+	defer notFoundServer.Close()
+	if _, err := fetchLatestPluginRelease(notFoundServer.URL); !errors.Is(err, errNoPublishedPluginRelease) {
+		t.Fatalf("404 error = %v, want errNoPublishedPluginRelease", err)
+	}
+}
+
+func TestReadPluginVersion(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "manifest.json")
+	if err := os.WriteFile(path, []byte(`{"version":"1.6.2"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if actual := readPluginVersion(path); actual != "1.6.2" {
+		t.Fatalf("readPluginVersion() = %q", actual)
+	}
+}
+
 func TestAggregateState(t *testing.T) {
 	tests := []struct {
 		name string

@@ -23,6 +23,7 @@ connected and monitored at the same time.
 - Searchable repository selection across all connected sources
 - Per-repository pause and resume without losing the selection
 - Desktop notification when an observed running workflow completes
+- Once-daily update availability indicator that never installs code automatically
 - Optional `Super+Space` launcher entry searchable by **GAS** or
   **Git Actions Status**
 
@@ -193,7 +194,8 @@ Recent workflow information and local push timestamps are stored in:
 ```
 
 This state lets GAS recognize changes and decide when to send a notification.
-It does not contain access tokens.
+It also caches the time, version, URL, and short highlights from the most
+recent published-plugin-release check. It does not contain access tokens.
 
 ### Network connections
 
@@ -204,7 +206,49 @@ source that uses plain HTTP because its access token would not be protected by
 TLS. Local test servers can use HTTP because their traffic does not leave the
 machine; remote servers should use HTTPS.
 
+At most once every 24 hours, GAS reads the public repository's latest stable
+GitHub Release and the `manifest.json` stored at that release tag. A notification
+appears only when the published release version is newer than the installed
+version and the tag and manifest versions agree. The check uses no GitHub
+credentials, downloads no executable code, and never installs an update.
+Network failures are ignored until the next scheduled check. The Help dialog's
+**Check for updates** button performs the same read-only check immediately and
+explicitly bypasses the 24-hour cache.
+
 ## Development
+
+### Publishing a release
+
+Published GitHub Releases are the update boundary for GAS. An ordinary push to
+`main` does not notify users. Keep `main` release-ready and use the same version
+in all three places:
+
+- `manifest.json`: `1.6.2`
+- Git tag: `v1.6.2`
+- GitHub Release: `GAS v1.6.2`
+
+Write short, user-facing Markdown bullets in a versioned file under
+`release-notes/`. The update dialog displays the first four bullets, while its
+full-release-notes button opens the published GitHub Release.
+
+After the release commit has been pushed and local `main` exactly matches
+`origin/main`, validate without publishing:
+
+```sh
+scripts/release --check 1.6.2 release-notes/v1.6.2.md
+```
+
+Then publish intentionally:
+
+```sh
+scripts/release 1.6.2 release-notes/v1.6.2.md
+```
+
+The script requires a clean `main`, verifies the manifest version and release
+notes, runs the Go and QML checks plus Omarchy plugin validation, creates and
+pushes the annotated tag, and publishes the GitHub Release. It asks for final
+confirmation unless `--yes` is supplied. See the repository-local
+`gas-release` skill for the complete preparation checklist.
 
 ### Backend build
 
