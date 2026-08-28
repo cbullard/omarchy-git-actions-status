@@ -895,7 +895,7 @@ Panel {
 
     var completedAt = new Date(run.updatedAt)
     if (isNaN(completedAt.getTime())) return label
-    return label + " at " + Qt.formatTime(completedAt, "h:mm AP")
+    return label + ": " + Qt.formatDateTime(completedAt, "MMM d, yyyy h:mm AP")
   }
 
   function statusIcon(state) {
@@ -1294,6 +1294,14 @@ Panel {
       focus: true
       Keys.priority: Keys.BeforeItem
       Keys.onPressed: function(event) {
+        if (root.deselectConfirmOpen) {
+          if (deselectConfirm.handleKey(event)) event.accepted = true
+          return
+        }
+        if (root.removeSourceConfirmOpen) {
+          if (removeSourceConfirm.handleKey(event)) event.accepted = true
+          return
+        }
         if (event.key === Qt.Key_Escape) {
           var focusedField = root.activeTextField()
           if (focusedField) {
@@ -2458,6 +2466,8 @@ Panel {
     }
 
     ConfirmDialog {
+      id: deselectConfirm
+
       anchors.fill: parent
       opened: root.deselectConfirmOpen
       z: 10
@@ -2470,6 +2480,8 @@ Panel {
     }
 
     ConfirmDialog {
+      id: removeSourceConfirm
+
       anchors.fill: parent
       opened: root.removeSourceConfirmOpen
       z: 10
