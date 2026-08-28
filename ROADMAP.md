@@ -72,6 +72,7 @@ infrastructure secrets to this file.
 
 ## Documentation and release
 
+- [x] Publish GAS in the Omarchy plugin marketplace.
 - [x] Support multiple named GitHub accounts through keyring-backed personal
   access tokens while retaining the built-in GitHub CLI source.
 - [x] Keep GitHub token sources independent from the active `gh` account by
@@ -86,3 +87,19 @@ infrastructure secrets to this file.
   support.
 - [ ] Validate the release candidate on independently hosted Forgejo and Gitea
   instances.
+
+## Release preflight
+
+- [ ] Add a single `scripts/preflight` entry point for manifest validation, Go
+  tests, a temporary reproducible backend build, QML linting, and secret checks.
+- [ ] Pin a known commit of the public Omarchy plugin marketplace tooling and
+  cache its checkout outside the plugin repository.
+- [ ] Add a small local adapter around the marketplace's exported security
+  analysis so it scans tracked and new non-ignored working-tree files before
+  they are pushed.
+- [ ] Add a remote mode that reruns the marketplace security baseline against
+  the exact public commit SHA after pushing.
+- [ ] Run the same preflight entry point in GitHub Actions so local and hosted
+  checks share one implementation.
+- [ ] Reuse the preflight framework for DefThis while keeping each plugin's own
+  language-specific tests.
