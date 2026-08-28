@@ -11,7 +11,10 @@ cache_dir="${XDG_CACHE_HOME:-$HOME/.cache}/omarchy/gas"
 binary="$cache_dir/backend-go"
 metadata="$cache_dir/backend-go.sha256"
 lock_file="$cache_dir/build.lock"
-build_recipe="gas-go-backend-v2:backend_go.go:CGO_ENABLED=0:-buildvcs=false:-trimpath:-ldflags=-s -w -buildid="
+bundle_dir="$plugin_dir/backends"
+bundle_checksums="$bundle_dir/checksums.sha256"
+bundle_source_hash_file="$bundle_dir/source.sha256"
+build_recipe="gas-go-backend-v4:backend_go.go:CGO_ENABLED=0:-buildvcs=false:-trimpath:-ldflags=-s -w -buildid="
 
 if [ ! -r "$source_file" ] || [ ! -r "$module_file" ]; then
   printf 'GAS backend source files are missing from %s\n' "$plugin_dir" >&2
@@ -24,10 +27,29 @@ chmod 700 -- "$cache_dir"
 source_hash=$(
   {
     printf '%s\n' "$build_recipe"
-    sha256sum -- "$source_file" "$module_file"
+    sha256sum -- "$source_file" | cut -d' ' -f1
+    sha256sum -- "$module_file" | cut -d' ' -f1
   } | sha256sum
 )
 source_hash=${source_hash%% *}
+
+system_name=$(uname -s)
+machine_name=$(uname -m)
+platform="unknown-$machine_name"
+artifact_name=""
+if [ "$system_name" = "Linux" ]; then
+  case "$machine_name" in
+    x86_64|amd64)
+      platform="linux-amd64"
+      artifact_name="backend-linux-amd64.gz"
+      ;;
+    aarch64|arm64)
+      platform="linux-arm64"
+      artifact_name="backend-linux-arm64.gz"
+      ;;
+  esac
+fi
+cache_key="$source_hash:$platform"
 
 exec 9>"$lock_file"
 flock 9
@@ -37,7 +59,7 @@ recorded_source=""
 recorded_binary=""
 if [ -x "$binary" ] && [ -r "$metadata" ]; then
   IFS=' ' read -r recorded_source recorded_binary < "$metadata" || true
-  if [ "$recorded_source" = "$source_hash" ] && [ -n "$recorded_binary" ]; then
+  if [ "$recorded_source" = "$cache_key" ] && [ -n "$recorded_binary" ]; then
     binary_hash=$(sha256sum -- "$binary")
     binary_hash=${binary_hash%% *}
     if [ "$binary_hash" = "$recorded_binary" ]; then
@@ -47,13 +69,6 @@ if [ -x "$binary" ] && [ -r "$metadata" ]; then
 fi
 
 if [ "$needs_build" -eq 1 ]; then
-  if ! command -v go >/dev/null 2>&1; then
-    printf '%s\n' \
-      'GAS needs Go 1.23 or newer to build its inspectable backend source.' \
-      'Install Go, then open GAS again.' >&2
-    exit 127
-  fi
-
   temporary_binary=$(mktemp "$cache_dir/backend-go.XXXXXX")
   temporary_metadata=$(mktemp "$cache_dir/backend-go.sha256.XXXXXX")
   cleanup() {
@@ -61,15 +76,45 @@ if [ "$needs_build" -eq 1 ]; then
   }
   trap cleanup EXIT HUP INT TERM
 
-  (
-    cd -- "$plugin_dir"
-    CGO_ENABLED=0 go build -buildvcs=false -trimpath \
-      -ldflags='-s -w -buildid=' -o "$temporary_binary" backend_go.go
-  )
+  bundle_used=0
+  if [ -n "$artifact_name" ] && [ -r "$bundle_dir/$artifact_name" ] \
+      && [ -r "$bundle_checksums" ] && [ -r "$bundle_source_hash_file" ]; then
+    expected_source=$(tr -d '[:space:]' < "$bundle_source_hash_file")
+    expected_archive=$(awk -v name="$artifact_name" '$2 == name { print $1; exit }' "$bundle_checksums")
+    binary_name=${artifact_name%.gz}
+    expected_binary=$(awk -v name="$binary_name" '$2 == name { print $1; exit }' "$bundle_checksums")
+    actual_archive=$(sha256sum -- "$bundle_dir/$artifact_name")
+    actual_archive=${actual_archive%% *}
+    if [ "$expected_source" = "$source_hash" ] \
+        && [ -n "$expected_archive" ] && [ "$expected_archive" = "$actual_archive" ] \
+        && [ -n "$expected_binary" ]; then
+      if gzip -dc -- "$bundle_dir/$artifact_name" > "$temporary_binary"; then
+        actual_binary=$(sha256sum -- "$temporary_binary")
+        actual_binary=${actual_binary%% *}
+        if [ "$actual_binary" = "$expected_binary" ]; then
+          bundle_used=1
+        fi
+      fi
+    fi
+  fi
+
+  if [ "$bundle_used" -ne 1 ]; then
+    if ! command -v go >/dev/null 2>&1; then
+      printf '%s\n' \
+        "GAS could not use its verified bundled backend for $platform." \
+        'Update or reinstall GAS. Developers may install Go 1.23 or newer to build from source.' >&2
+      exit 127
+    fi
+    (
+      cd -- "$plugin_dir"
+      CGO_ENABLED=0 go build -buildvcs=false -trimpath \
+        -ldflags='-s -w -buildid=' -o "$temporary_binary" backend_go.go
+    )
+  fi
   chmod 700 -- "$temporary_binary"
   binary_hash=$(sha256sum -- "$temporary_binary")
   binary_hash=${binary_hash%% *}
-  printf '%s %s\n' "$source_hash" "$binary_hash" > "$temporary_metadata"
+  printf '%s %s\n' "$cache_key" "$binary_hash" > "$temporary_metadata"
   mv -f -- "$temporary_binary" "$binary"
   mv -f -- "$temporary_metadata" "$metadata"
   trap - EXIT HUP INT TERM

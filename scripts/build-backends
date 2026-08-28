@@ -1,0 +1,81 @@
+#!/usr/bin/env bash
+
+set -euo pipefail
+
+usage() {
+  cat <<'EOF'
+Usage: scripts/build-backends [--check]
+
+Build deterministic compressed GAS backend artifacts for supported Linux
+architectures. --check rebuilds them and verifies the tracked artifacts.
+EOF
+}
+
+check_only=false
+case "${1:-}" in
+  "") ;;
+  --check) check_only=true ;;
+  -h|--help) usage; exit 0 ;;
+  *) usage >&2; exit 2 ;;
+esac
+[[ $# -le 1 ]] || { usage >&2; exit 2; }
+
+script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+repo_root="$(cd "$script_dir/.." && pwd)"
+output_dir="$repo_root/backends"
+temporary_dir="$(mktemp -d)"
+trap 'rm -rf "$temporary_dir"' EXIT
+
+build_recipe="gas-go-backend-v4:backend_go.go:CGO_ENABLED=0:-buildvcs=false:-trimpath:-ldflags=-s -w -buildid="
+source_hash=$(
+  {
+    printf '%s\n' "$build_recipe"
+    sha256sum "$repo_root/backend_go.go" | cut -d' ' -f1
+    sha256sum "$repo_root/go.mod" | cut -d' ' -f1
+  } | sha256sum | cut -d' ' -f1
+)
+
+: > "$temporary_dir/checksums.sha256"
+for architecture in amd64 arm64; do
+  binary="backend-linux-$architecture"
+  GOCACHE="${GOCACHE:-$temporary_dir/go-build-cache}" \
+    CGO_ENABLED=0 GOOS=linux GOARCH="$architecture" \
+    go build -buildvcs=false -trimpath -ldflags='-s -w -buildid=' \
+      -o "$temporary_dir/$binary" "$repo_root"
+  gzip -n -9 -f "$temporary_dir/$binary"
+  archive="$binary.gz"
+  archive_hash="$(sha256sum "$temporary_dir/$archive" | cut -d' ' -f1)"
+  binary_hash="$(gzip -dc "$temporary_dir/$archive" | sha256sum | cut -d' ' -f1)"
+  printf '%s  %s\n%s  %s\n' \
+    "$archive_hash" "$archive" "$binary_hash" "$binary" \
+    >> "$temporary_dir/checksums.sha256"
+done
+printf '%s\n' "$source_hash" > "$temporary_dir/source.sha256"
+printf 'Go: %s\nRecipe: %s\n' "$(go version)" "$build_recipe" \
+  > "$temporary_dir/BUILDINFO"
+
+artifacts=(
+  backend-linux-amd64.gz
+  backend-linux-arm64.gz
+  checksums.sha256
+  source.sha256
+  BUILDINFO
+)
+
+if $check_only; then
+  for artifact in "${artifacts[@]}"; do
+    if ! cmp -s "$temporary_dir/$artifact" "$output_dir/$artifact"; then
+      printf 'Bundled backend artifact is stale: backends/%s\n' "$artifact" >&2
+      printf 'Regenerate with: scripts/build-backends\n' >&2
+      exit 1
+    fi
+  done
+  printf 'Bundled backend artifacts are reproducible and current.\n'
+  exit 0
+fi
+
+mkdir -p "$output_dir"
+for artifact in "${artifacts[@]}"; do
+  install -m 0644 "$temporary_dir/$artifact" "$output_dir/$artifact"
+done
+printf 'Built verified backend artifacts in %s.\n' "$output_dir"

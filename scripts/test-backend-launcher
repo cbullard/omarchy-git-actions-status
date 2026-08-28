@@ -1,0 +1,55 @@
+#!/usr/bin/env bash
+
+set -euo pipefail
+
+script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+repo_root="$(cd "$script_dir/.." && pwd)"
+temporary_dir="$(mktemp -d)"
+trap 'rm -rf "$temporary_dir"' EXIT
+
+plugin_dir="$temporary_dir/plugin"
+command_dir="$temporary_dir/bin"
+cache_dir="$temporary_dir/cache"
+config_dir="$temporary_dir/config"
+mkdir -p "$plugin_dir" "$command_dir" "$cache_dir" "$config_dir"
+cp -a "$repo_root/backend" "$repo_root/backend_go.go" "$repo_root/go.mod" \
+  "$repo_root/backends" "$plugin_dir/"
+
+for command in awk chmod cut dirname flock gzip mkdir mktemp mv sha256sum tr uname; do
+  command_path="$(command -v "$command")"
+  [[ -n "$command_path" ]] || { printf 'Missing test command: %s\n' "$command" >&2; exit 1; }
+  ln -s "$command_path" "$command_dir/$command"
+done
+
+if PATH="$command_dir" command -v go >/dev/null 2>&1; then
+  printf 'The isolated launcher test unexpectedly exposed Go.\n' >&2
+  exit 1
+fi
+
+PATH="$command_dir" \
+XDG_CACHE_HOME="$cache_dir" \
+XDG_CONFIG_HOME="$config_dir" \
+  "$plugin_dir/backend" config > "$temporary_dir/config.json"
+
+jq -e '.sources | type == "array"' "$temporary_dir/config.json" >/dev/null
+[[ -x "$cache_dir/omarchy/gas/backend-go" ]] \
+  || { printf 'The bundled backend was not unpacked into the private cache.\n' >&2; exit 1; }
+grep -Eq ':linux-(amd64|arm64) ' "$cache_dir/omarchy/gas/backend-go.sha256" \
+  || { printf 'The bundled backend cache metadata is missing its platform.\n' >&2; exit 1; }
+
+printf 'Bundled backend launches successfully without Go.\n'
+
+source_plugin_dir="$temporary_dir/source-plugin"
+source_cache_dir="$temporary_dir/source-cache"
+mkdir -p "$source_plugin_dir" "$source_cache_dir"
+cp -a "$repo_root/backend" "$repo_root/backend_go.go" "$repo_root/go.mod" \
+  "$source_plugin_dir/"
+GOCACHE="$temporary_dir/go-build-cache" \
+XDG_CACHE_HOME="$source_cache_dir" \
+XDG_CONFIG_HOME="$config_dir" \
+  "$source_plugin_dir/backend" config > "$temporary_dir/source-config.json"
+jq -e '.sources | type == "array"' "$temporary_dir/source-config.json" >/dev/null
+[[ -x "$source_cache_dir/omarchy/gas/backend-go" ]] \
+  || { printf 'The source-build fallback did not create a backend.\n' >&2; exit 1; }
+
+printf 'Inspectable source-build fallback launches successfully with Go.\n'

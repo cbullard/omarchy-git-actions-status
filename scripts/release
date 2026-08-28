@@ -7,8 +7,8 @@ usage() {
 Usage: scripts/release [--check] [--yes] <version> <notes-file>
 
 Examples:
-  scripts/release --check 1.6.2 release-notes/v1.6.2.md
-  scripts/release 1.6.2 release-notes/v1.6.2.md
+  scripts/release --check 1.6.3 release-notes/v1.6.3.md
+  scripts/release 1.6.3 release-notes/v1.6.3.md
 
 --check validates the release without creating a tag or GitHub Release.
 --yes skips the final interactive confirmation.
@@ -60,7 +60,7 @@ if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
   exit 1
 fi
 
-for command in git gh go qmllint omarchy; do
+for command in git gh go gzip jq sha256sum qmllint omarchy; do
   if ! command -v "$command" >/dev/null 2>&1; then
     printf 'Required command is unavailable: %s\n' "$command" >&2
     exit 1
@@ -119,6 +119,8 @@ fi
 gh auth status --hostname github.com >/dev/null
 
 printf 'Running release validation…\n'
+scripts/build-backends --check
+scripts/test-backend-launcher
 go test ./...
 qmllint Panel.qml FolderPicker.qml
 omarchy plugin validate "$repo_root"

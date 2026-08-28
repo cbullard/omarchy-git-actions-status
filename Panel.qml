@@ -16,6 +16,7 @@ Panel {
   readonly property string backend: localPath(Qt.resolvedUrl("backend"))
   readonly property string folderPickerHelper: localPath(Qt.resolvedUrl("FolderPicker.qml"))
   readonly property string launcherScript: localPath(Qt.resolvedUrl("gas"))
+  readonly property string pluginManifest: localPath(Qt.resolvedUrl("manifest.json"))
   property string overallState: "idle"
   property string presentationState: "idle"
   property string lastFingerprint: ""
@@ -65,10 +66,12 @@ Panel {
   property string pendingRemoveSourceId: ""
   property string pendingRemoveSourceName: ""
   property bool updateDialogOpen: false
+  property bool reloadConfirmOpen: false
   property bool helpOpen: false
   property string launcherState: "not-installed"
   property string launcherMessage: ""
   property string pluginUpdateState: "unknown"
+  property string loadedPluginVersion: ""
   property string installedPluginVersion: ""
   property string availablePluginVersion: ""
   property string localPluginCommit: ""
@@ -90,7 +93,13 @@ Panel {
     + 0.7152 * foreground.g + 0.0722 * foreground.b
   readonly property color successColor: foregroundLuminance > 0.5
     ? "#4ade80" : "#15803d"
-  readonly property bool pluginUpdateAvailable: pluginUpdateState === "available"
+  readonly property bool pluginReloadRequired: loadedPluginVersion !== ""
+    && installedPluginVersion !== ""
+    && loadedPluginVersion !== installedPluginVersion
+  readonly property bool pluginUpdateAvailable: !pluginReloadRequired
+    && pluginUpdateState === "available"
+  readonly property bool pluginHeaderActionVisible: pluginReloadRequired
+    || pluginUpdateAvailable
   readonly property bool checkingActive: manualChecking
     || (pushDetectionActive && !pushRunDetected)
   readonly property color stateColor: checkingActive ? checkingColor
@@ -122,7 +131,8 @@ Panel {
   }
 
   function dismissFromKeyboard() {
-    if (updateDialogOpen) closeUpdateDetails()
+    if (reloadConfirmOpen) cancelPluginReload()
+    else if (updateDialogOpen) closeUpdateDetails()
     else if (helpOpen) closeHelp()
     else if (deselectConfirmOpen) cancelDeselectRepository()
     else if (removeSourceConfirmOpen) cancelRemoveSource()
@@ -133,6 +143,7 @@ Panel {
   }
 
   function openHelp() {
+    pluginManifestFile.reload()
     helpOpen = true
     keyboardCursorActive = false
   }
@@ -160,6 +171,35 @@ Panel {
     return pluginReleaseURL !== ""
       ? pluginReleaseURL
       : "https://github.com/cbullard/omarchy-git-actions-status/releases"
+  }
+
+  function applyPluginManifest(value) {
+    var version = String(value && value.version ? value.version : "").trim()
+    if (version === "") return
+    if (loadedPluginVersion === "") loadedPluginVersion = version
+    installedPluginVersion = version
+  }
+
+  function requestPluginReload() {
+    if (!pluginReloadRequired) return
+    reloadConfirmOpen = true
+    keyboardCursorActive = false
+  }
+
+  function cancelPluginReload() {
+    reloadConfirmOpen = false
+    keyboardCursorActive = !helpOpen
+    Qt.callLater(function() {
+      if (root.opened && !root.helpOpen) keyCatcher.forceActiveFocus()
+    })
+  }
+
+  function confirmPluginReload() {
+    reloadConfirmOpen = false
+    pluginUpdateMessage = ""
+    // This command stops the shell that owns this panel. Launch it detached so
+    // destroying the panel cannot terminate the restart before it relaunches.
+    Quickshell.execDetached(["omarchy", "restart", "shell"])
   }
 
   function showUpdateDetails() {
@@ -554,7 +594,8 @@ Panel {
   }
 
   function keyboardInputBlocked() {
-    return updateDialogOpen
+    return reloadConfirmOpen
+      || updateDialogOpen
       || helpOpen
       || deselectConfirmOpen
       || removeSourceConfirmOpen
@@ -1001,11 +1042,13 @@ Panel {
   }
 
   Component.onCompleted: {
+    pluginManifestFile.reload()
     loadConfig()
     checkLauncher()
     checkForPluginUpdate()
   }
   onOpenedChanged: if (opened) {
+    pluginManifestFile.reload()
     acknowledgeStatus()
     externalFocusTrackingReady = false
     externalFocusArmTimer.restart()
@@ -1019,6 +1062,7 @@ Panel {
     externalFocusArmTimer.stop()
     externalFocusTrackingReady = false
     updateDialogOpen = false
+    reloadConfirmOpen = false
     helpOpen = false
     cancelDeselectRepository()
     cancelRemoveSource()
@@ -1235,6 +1279,18 @@ Panel {
   }
 
   FileView {
+    id: pluginManifestFile
+    path: root.pluginManifest
+    watchChanges: true
+    printErrors: false
+    onLoaded: {
+      try { root.applyPluginManifest(JSON.parse(text())) }
+      catch (error) { }
+    }
+    onFileChanged: reload()
+  }
+
+  FileView {
     id: pushTriggerFile
     path: root.triggerPath
     watchChanges: true
@@ -1323,7 +1379,8 @@ Panel {
         try {
           var value = JSON.parse(text)
           root.pluginUpdateState = String(value.state || "unknown")
-          root.installedPluginVersion = String(value.installedVersion || "")
+          if (root.installedPluginVersion === "")
+            root.applyPluginManifest({ "version": String(value.installedVersion || "") })
           root.availablePluginVersion = String(value.availableVersion || "")
           root.localPluginCommit = String(value.localCommit || "")
           root.pluginReleaseTag = String(value.releaseTag || "")
@@ -1415,6 +1472,10 @@ Panel {
       focus: true
       Keys.priority: Keys.BeforeItem
       Keys.onPressed: function(event) {
+        if (root.reloadConfirmOpen) {
+          if (reloadConfirm.handleKey(event)) event.accepted = true
+          return
+        }
         if (root.updateDialogOpen) {
           if (updateDialog.handleKey(event)) event.accepted = true
           return
@@ -1450,10 +1511,11 @@ Panel {
             && event.key === Qt.Key_R
             && !(event.modifiers & (Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier))) {
           root.manualRefresh()
-        } else if (root.pluginUpdateAvailable
+        } else if (root.pluginHeaderActionVisible
             && event.key === Qt.Key_U
             && !(event.modifiers & (Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier))) {
-          root.showUpdateDetails()
+          if (root.pluginReloadRequired) root.openHelp()
+          else root.showUpdateDetails()
         } else if (event.text === "1" || event.key === Qt.Key_1) {
           root.selectTab(0)
         } else if (event.text === "2" || event.key === Qt.Key_2) {
@@ -1540,16 +1602,21 @@ Panel {
 
           Button {
             id: updateButton
-            visible: root.pluginUpdateAvailable
+            visible: root.pluginHeaderActionVisible
             anchors.verticalCenter: parent.verticalCenter
-            text: "UPDATE"
-            tooltipText: root.updateLabel() + " update available"
+            text: root.pluginReloadRequired ? "RELOAD" : "UPDATE"
+            tooltipText: root.pluginReloadRequired
+              ? "Reload GAS to use the installed update"
+              : root.updateLabel() + " update available"
             bordered: false
             foreground: root.checkingColor
             fontSize: Style.font.caption
             horizontalPadding: Style.spacing.sm
             verticalPadding: 0
-            onClicked: root.showUpdateDetails()
+            onClicked: {
+              if (root.pluginReloadRequired) root.openHelp()
+              else root.showUpdateDetails()
+            }
           }
 
           PanelActionButton {
@@ -2823,31 +2890,52 @@ Panel {
             Text {
               width: parent.width - manualUpdateCheckButton.width - parent.spacing
               anchors.verticalCenter: parent.verticalCenter
-              text: root.installedPluginVersion !== ""
+              text: root.pluginReloadRequired
+                ? "Loaded v" + root.loadedPluginVersion
+                  + "\nInstalled v" + root.installedPluginVersion
+                : root.installedPluginVersion !== ""
                 ? "Version " + root.installedPluginVersion
                 : "Version unavailable"
               color: Qt.darker(root.foreground, 1.3)
               font.family: Style.font.family
               font.pixelSize: Style.font.caption
+              wrapMode: Text.WordWrap
             }
 
             Button {
               id: manualUpdateCheckButton
               anchors.verticalCenter: parent.verticalCenter
-              text: pluginUpdateProcess.running ? "Checking…" : "Check for updates"
-              tooltipText: "Check GitHub for a published GAS release"
+              text: root.pluginReloadRequired
+                ? "Reload GAS"
+                : (pluginUpdateProcess.running ? "Checking…" : "Check for updates")
+              tooltipText: root.pluginReloadRequired
+                ? "Restart the Omarchy shell to load GAS v" + root.installedPluginVersion
+                : "Check GitHub for a published GAS release"
               bordered: true
               foreground: root.checkingColor
               fontSize: Style.font.caption
               horizontalPadding: Style.spacing.sm
               verticalPadding: Style.spacing.xs
-              enabled: !pluginUpdateProcess.running
-              onClicked: root.manuallyCheckForPluginUpdate()
+              enabled: root.pluginReloadRequired || !pluginUpdateProcess.running
+              onClicked: {
+                if (root.pluginReloadRequired) root.requestPluginReload()
+                else root.manuallyCheckForPluginUpdate()
+              }
             }
           }
 
           Text {
-            visible: root.pluginUpdateMessage !== ""
+            visible: root.pluginReloadRequired
+            width: parent.width
+            text: "GAS was updated on disk. Reload it to use the new version; the Omarchy bar will briefly disappear."
+            color: root.foreground
+            font.family: Style.font.family
+            font.pixelSize: Style.font.caption
+            wrapMode: Text.WordWrap
+          }
+
+          Text {
+            visible: root.pluginUpdateMessage !== "" && !root.pluginReloadRequired
             width: parent.width
             text: root.pluginUpdateMessage
             color: root.pluginUpdateState === "current"
@@ -2878,7 +2966,8 @@ Panel {
               { keys: "↑  ↓", action: "Move through controls" },
               { keys: "Enter / Space", action: "Activate the highlighted control" },
               { keys: "R", action: "Refresh while on the Status tab" },
-              { keys: "U", action: "Show available GAS update details" },
+              { keys: "U", action: root.pluginReloadRequired
+                  ? "Open Help to reload GAS" : "Show available GAS update details" },
               { keys: "Esc", action: "Close help, a dialog, or GAS" },
               { keys: "?", action: "Open or close this help" },
               { keys: "Tab / Shift+Tab", action: "Move to the next or previous bar panel" },
@@ -2935,6 +3024,20 @@ Panel {
           }
         }
       }
+    }
+
+    ConfirmDialog {
+      id: reloadConfirm
+
+      anchors.fill: parent
+      opened: root.reloadConfirmOpen
+      z: 11
+      message: "Reload GAS now? The Omarchy bar will briefly disappear while the shell restarts."
+      confirmText: "Reload GAS"
+      background: Color.background
+      foreground: root.foreground
+      onCanceled: root.cancelPluginReload()
+      onConfirmed: root.confirmPluginReload()
     }
 
     ConfirmDialog {

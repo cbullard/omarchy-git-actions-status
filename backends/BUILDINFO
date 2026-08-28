@@ -1,0 +1,2 @@
+Go: go version go1.27.0 linux/amd64
+Recipe: gas-go-backend-v4:backend_go.go:CGO_ENABLED=0:-buildvcs=false:-trimpath:-ldflags=-s -w -buildid=

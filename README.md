@@ -46,7 +46,6 @@ remains readable. Theme-dependent colors may differ from the examples above.
 ## Requirements
 
 - Omarchy Quattro
-- Go 1.23 or newer
 - `gh`, when using the built-in GitHub CLI source
 - `git`
 - `secret-tool` when adding token, Forgejo, Gitea, or GitLab sources (provided by
@@ -83,8 +82,10 @@ uses it only to read projects and pipelines.
 omarchy plugin add https://github.com/cbullard/omarchy-git-actions-status.git --enable
 ```
 
-GAS builds its backend locally from the checked-in Go source the first time it
-runs. Later launches reuse the cached build after verifying its SHA-256 digest.
+GAS includes verified Linux backend builds for x86-64 and ARM64, unpacks the
+matching build into its private cache, and verifies its SHA-256 digest before
+launching it. Go is not required to install or run GAS. The complete Go source
+remains checked in for review and for developer builds on other architectures.
 
 If needed, place it on the right side of the bar:
 
@@ -112,8 +113,11 @@ omarchy plugin update io.github.cbullard.github-actions
 ```
 
 Updates keep your connected sources, selected repositories, tokens, and
-monitoring settings. After an update, Setup offers **Update launcher** when the
-installed launcher files have changed.
+monitoring settings. When an updated plugin is installed but the running shell
+still has the previous version loaded, GAS shows **RELOAD** in its header. Open
+Help, review the loaded and installed versions, and select **Reload GAS**. The
+Omarchy bar briefly disappears while the shell restarts. After an update,
+Setup offers **Update launcher** when the installed launcher files have changed.
 
 ## Usage
 
@@ -217,19 +221,31 @@ explicitly bypasses the 24-hour cache.
 
 ## Development
 
+Development and release validation require Go 1.23 or newer. End users do not
+need Go because supported Linux backend artifacts are bundled with the plugin.
+
 ### Publishing a release
 
 Published GitHub Releases are the update boundary for GAS. An ordinary push to
 `main` does not notify users. Keep `main` release-ready and use the same version
 in all three places:
 
-- `manifest.json`: `1.6.2`
-- Git tag: `v1.6.2`
-- GitHub Release: `GAS v1.6.2`
+- `manifest.json`: `1.6.3`
+- Git tag: `v1.6.3`
+- GitHub Release: `GAS v1.6.3`
 
 Write short, user-facing Markdown bullets in a versioned file under
 `release-notes/`. The update dialog displays the first four bullets, while its
 full-release-notes button opens the published GitHub Release.
+
+Whenever `backend_go.go`, `go.mod`, or the backend build recipe changes,
+regenerate the checked-in Linux artifacts and their checksums:
+
+```sh
+scripts/build-backends
+```
+
+The release preflight rebuilds them reproducibly and rejects stale artifacts.
 
 After the release commit has been pushed and local `main` exactly matches
 `origin/main`, validate without publishing:
