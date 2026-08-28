@@ -7,8 +7,8 @@ usage() {
 Usage: scripts/release [--check] [--yes] <version> <notes-file>
 
 Examples:
-  scripts/release --check 1.6.3 release-notes/v1.6.3.md
-  scripts/release 1.6.3 release-notes/v1.6.3.md
+  scripts/release --check 1.6.4 release-notes/v1.6.4.md
+  scripts/release 1.6.4 release-notes/v1.6.4.md
 
 --check validates the release without creating a tag or GitHub Release.
 --yes skips the final interactive confirmation.

@@ -81,6 +81,7 @@ Panel {
   property var pluginReleaseNotes: []
   property string pluginReleasePublishedAt: ""
   property string pluginUpdateMessage: ""
+  property string pluginUpdateCommandCopyState: "idle"
   property bool externalFocusTrackingReady: false
   property string externalFocusAddress: ""
   property int externalFocusWorkspaceId: -1
@@ -100,6 +101,8 @@ Panel {
     && pluginUpdateState === "available"
   readonly property bool pluginHeaderActionVisible: pluginReloadRequired
     || pluginUpdateAvailable
+  readonly property string pluginUpdateCommand:
+    "omarchy plugin update io.github.cbullard.github-actions"
   readonly property bool checkingActive: manualChecking
     || (pushDetectionActive && !pushRunDetected)
   readonly property color stateColor: checkingActive ? checkingColor
@@ -211,10 +214,19 @@ Panel {
 
   function closeUpdateDetails() {
     updateDialogOpen = false
+    pluginUpdateCommandCopyState = "idle"
+    pluginUpdateCommandCopyTimer.stop()
     keyboardCursorActive = true
     Qt.callLater(function() {
       if (root.opened) keyCatcher.forceActiveFocus()
     })
+  }
+
+  function copyPluginUpdateCommand() {
+    if (pluginUpdateCopyProcess.running) return
+    pluginUpdateCommandCopyState = "copying"
+    pluginUpdateCopyProcess.command = ["wl-copy", pluginUpdateCommand]
+    pluginUpdateCopyProcess.running = true
   }
 
   function switchPanel(direction) {
@@ -1131,6 +1143,13 @@ Panel {
   }
 
   Timer {
+    id: pluginUpdateCommandCopyTimer
+    interval: 2500
+    repeat: false
+    onTriggered: root.pluginUpdateCommandCopyState = "idle"
+  }
+
+  Timer {
     interval: 86400000
     running: true
     repeat: true
@@ -1419,6 +1438,19 @@ Panel {
   }
 
   Process {
+    id: pluginUpdateCopyProcess
+    command: []
+    onExited: function(code) {
+      if (!root.updateDialogOpen) {
+        root.pluginUpdateCommandCopyState = "idle"
+        return
+      }
+      root.pluginUpdateCommandCopyState = code === 0 ? "copied" : "failed"
+      pluginUpdateCommandCopyTimer.restart()
+    }
+  }
+
+  Process {
     id: launcherProcess
     property string actionKind: ""
     command: []
@@ -1607,7 +1639,7 @@ Panel {
             text: root.pluginReloadRequired ? "RELOAD" : "UPDATE"
             tooltipText: root.pluginReloadRequired
               ? "Reload GAS to use the installed update"
-              : root.updateLabel() + " update available"
+              : root.updateLabel() + " update available · Press U for details"
             bordered: false
             foreground: root.checkingColor
             fontSize: Style.font.caption
@@ -1926,7 +1958,7 @@ Panel {
 
             Text {
               width: parent.width
-              text: "Review the update, then run: omarchy plugin update io.github.cbullard.github-actions"
+              text: "Press U to review the update, then run: " + root.pluginUpdateCommand
               color: Qt.darker(root.foreground, 1.3)
               font.family: Style.font.family
               font.pixelSize: Style.font.caption
@@ -2601,6 +2633,12 @@ Panel {
           root.closeUpdateDetails()
           return true
         }
+        if (event.key === Qt.Key_C
+            && (event.modifiers & (Qt.ControlModifier | Qt.MetaModifier))
+            && !(event.modifiers & Qt.AltModifier)) {
+          root.copyPluginUpdateCommand()
+          return true
+        }
         if (event.key === Qt.Key_Left || event.key === Qt.Key_Right
             || event.key === Qt.Key_Tab || event.key === Qt.Key_Backtab) {
           selectedIndex = selectedIndex === 0 ? 1 : 0
@@ -2741,29 +2779,67 @@ Panel {
             }
 
             BorderSurface {
+              id: updateCommandSurface
               width: parent.width
-              height: updateCommandText.implicitHeight
+              height: updateCommandContent.implicitHeight
                 + contentTopInset + contentBottomInset
-              color: Util.alpha(root.foreground, 0.06)
-              borderSpec: Border.flat(Util.alpha(root.foreground, 0.35),
+              color: Util.alpha(
+                root.pluginUpdateCommandCopyState === "failed" ? root.urgent : root.checkingColor,
+                root.pluginUpdateCommandCopyState !== "idle"
+                  || updateCommandMouse.containsMouse ? 0.12 : 0.04)
+              borderSpec: Border.flat(
+                root.pluginUpdateCommandCopyState === "failed"
+                  ? root.urgent
+                  : root.pluginUpdateCommandCopyState !== "idle"
+                    || updateCommandMouse.containsMouse
+                  ? root.checkingColor
+                  : Util.alpha(root.foreground, 0.35),
                 Math.max(1, Style.normalBorderWidth))
               padding: Style.spacing.md
               radius: Style.cornerRadius
 
-              Text {
-                id: updateCommandText
+              Column {
+                id: updateCommandContent
                 anchors.left: parent.left
                 anchors.right: parent.right
                 anchors.top: parent.top
                 anchors.leftMargin: parent.contentLeftInset
                 anchors.rightMargin: parent.contentRightInset
                 anchors.topMargin: parent.contentTopInset
-                text: "omarchy plugin update io.github.cbullard.github-actions"
-                color: root.foreground
-                font.family: Style.font.family
-                font.pixelSize: Style.font.caption
-                font.bold: true
-                wrapMode: Text.WrapAnywhere
+                spacing: Style.spacing.xs
+
+                Text {
+                  width: parent.width
+                  text: root.pluginUpdateCommand
+                  color: root.foreground
+                  font.family: Style.font.family
+                  font.pixelSize: Style.font.caption
+                  font.bold: true
+                  wrapMode: Text.WrapAnywhere
+                }
+
+                Text {
+                  width: parent.width
+                  text: root.pluginUpdateCommandCopyState === "copying"
+                    ? "Copying…"
+                    : root.pluginUpdateCommandCopyState === "copied"
+                    ? "✓  Copied to clipboard"
+                    : root.pluginUpdateCommandCopyState === "failed"
+                    ? "Could not copy to clipboard"
+                    : "󰆏  Click to copy  ·  Ctrl+C / Super+C"
+                  color: root.pluginUpdateCommandCopyState === "failed"
+                    ? root.urgent : root.checkingColor
+                  font.family: Style.font.family
+                  font.pixelSize: Style.font.caption
+                }
+              }
+
+              MouseArea {
+                id: updateCommandMouse
+                anchors.fill: parent
+                hoverEnabled: true
+                cursorShape: Qt.PointingHandCursor
+                onClicked: root.copyPluginUpdateCommand()
               }
             }
 

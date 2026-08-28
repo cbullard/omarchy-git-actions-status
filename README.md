@@ -119,6 +119,10 @@ Help, review the loaded and installed versions, and select **Reload GAS**. The
 Omarchy bar briefly disappears while the shell restarts. After an update,
 Setup offers **Update launcher** when the installed launcher files have changed.
 
+When GAS reports an available update, press `U` to open its details. Click the
+displayed update command or press `Ctrl+C` / `Super+C` to copy it; GAS confirms
+when the command is on the clipboard.
+
 ## Usage
 
 1. Open the fuel-can icon and select **Setup**. Optionally install the launcher,
@@ -230,9 +234,9 @@ Published GitHub Releases are the update boundary for GAS. An ordinary push to
 `main` does not notify users. Keep `main` release-ready and use the same version
 in all three places:
 
-- `manifest.json`: `1.6.3`
-- Git tag: `v1.6.3`
-- GitHub Release: `GAS v1.6.3`
+- `manifest.json`: `1.6.4`
+- Git tag: `v1.6.4`
+- GitHub Release: `GAS v1.6.4`
 
 Write short, user-facing Markdown bullets in a versioned file under
 `release-notes/`. The update dialog displays the first four bullets, while its
