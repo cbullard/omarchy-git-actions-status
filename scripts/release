@@ -91,11 +91,14 @@ if [[ -n "$(git status --porcelain)" ]]; then
   exit 1
 fi
 
-printf 'Fetching main and tags from origin…\n'
-git fetch origin main --tags
-
 local_commit="$(git rev-parse HEAD)"
-remote_commit="$(git rev-parse origin/main)"
+printf 'Checking main against origin…\n'
+remote_ref="$(git ls-remote --exit-code origin refs/heads/main)"
+remote_commit="${remote_ref%%$'\t'*}"
+if [[ ! "$remote_commit" =~ ^[0-9a-f]{40}$ ]]; then
+  printf 'Could not resolve origin/main to a full commit SHA.\n' >&2
+  exit 1
+fi
 if [[ "$local_commit" != "$remote_commit" ]]; then
   printf 'Local main must exactly match origin/main before releasing.\n' >&2
   printf 'Local:  %s\nRemote: %s\n' "$local_commit" "$remote_commit" >&2
